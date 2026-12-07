@@ -8,30 +8,31 @@ An operator for data synchronization between nodejs and browser.
 [![npm download](https://img.shields.io/npm/dm/w-sync-webdata.svg)](https://npmjs.org/package/w-sync-webdata) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-sync-webdata.svg)](https://www.jsdelivr.com/package/npm/w-sync-webdata)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-sync-webdata/WSyncWebdataServer.html).
+## 定位
+伺服端與前端(瀏覽器或Node.js)之間的資料表更新同步器
+
+## 何時用 / 不適用
+- 適用:後端資料表異動後,通知前端只重新取得有變動之表
+- 適用:前端啟動時帶入本地保存之各表時間戳,只取差異之表
+- 適用:伺服端把連續大量更新合併為一次 `changeTableTags` 事件;沒有推播時可呼叫 `pollingTableTags()` 查詢(無定時輪詢)
+- 不適用:需要套件自帶傳輸層;注入之通訊實體只作事件收發,推播與取資料須由使用端接線(推播可搭配 `w-converws`;`w-converhp` 沒有伺服端推播)
+- 不適用:需要含資料控制與同步之整合方案,請用 `w-serv-webdata`
+- 不適用:持續高頻更新下須即時推播(更新間隔持續小於約 200 毫秒時,推播延到更新停止後)
+
+## API 一覽
+<!-- wpt:api:start files=WSyncWebdataServer.mjs,WSyncWebdataClient.mjs -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WSyncWebdataServer | instWConverServer, [opt], [opt.fpTableTags], [opt.genTag], [opt.logDetail], [opt.funLog], [opt.onTrace] | 伺服器端之資料同步器 |
+| WSyncWebdataClient | instWConverClient, [opt], [opt.autoPollingTableTagsForActive], [opt.pollingDelayTime], [opt.refreshTimeout], [opt.logDetail], [opt.funLog], [opt.onTrace] | 瀏覽器端之資料同步器 |
+
+<!-- wpt:api:end -->
 
 ## Parts
 `w-sync-webdata` includes 2 parts: 
 * `w-sync-webdata-server`: for nodejs server
 * `w-sync-webdata-client`: for nodejs and browser client
-
-## Breaking changes
-
-### Unreleased: diagnostic output without an `error` listener (item 158)
-* The `error` events of both parts carry `err`, `tableName`, `timeTag` or the rejected input value, which may hold tokens, user identities or data values. When **no `error` listener** is attached, they were written whole to `console.error` (`console.error('[w-sync-webdata]', { msg, err, tableName, timeTag })`). Now the output goes through `getDiag` of `wsemi` and **by default only a fixed label and a safe summary** is written:
-```alias
-// before
-console.error('[w-sync-webdata]', { msg: 'can not get table data: tabA', err: Error('...token=...'), tableName: 'tabA', timeTag: '...' })
-// now
-console.error('[w-sync-webdata] can not get table data', { errType: 'Error' })   // server side may also carry errCode, e.g. { errType: 'Error', errCode: 'ENOENT' }
-```
-* New options of both `WSyncWebdataServer` and `WSyncWebdataClient` (same as `getDiag`):
-  * `opt.logDetail`: only the boolean `true` takes effect, the output becomes `console.error(label, detail)` with the whole (masked) event content, for debugging.
-  * `opt.funLog(label, safe, detail)`: takes over the output (nothing is written to `console`), `detail` is the whole (masked) event content so you can mask or forward it yourself; its throw and returned rejection are swallowed.
-* The constructor notice `instWConverServer / instWConverClient is not an effective object, ...` also goes through the same exit (still `console.log` of a fixed text by default; `opt.funLog` can take it over).
-* An attached `error` listener still receives the unchanged event content (`{ msg, err }`, plus `tableName`, `timeTag` for the failed table); only the console fallback changed. If your tooling parsed the old console text, attach an `error` listener or use `opt.funLog`.
-* Known remainder: when a listener of your own throws (e.g. `getData`) and no `error` listener is attached, or when the `error` listener itself throws, the thrown value is still written to `console.error` by `wsemi` (`evEmit`), outside this package. Attach an `error` listener to route it to your own handling.
 
 ## Installation
 
@@ -252,3 +253,85 @@ setTimeout(() => {
 //   { 'clinet call getAPIData after': 'table[tabA] = 2' }
 // ]
 ```
+
+## 用法
+`import 'w-sync-webdata'` 之預設匯出為伺服端,前端請以 `w-sync-webdata/dist/w-sync-webdata-client.umd.js` 匯入。下例以事件物件代替傳輸層,在同一行程內示範一次更新。
+
+```alias
+import fs from 'fs'
+import w from 'wsemi'
+import WSyncWebdataServer from 'w-sync-webdata'
+import WSyncWebdataClient from 'w-sync-webdata/dist/w-sync-webdata-client.umd.js'
+
+async function test() {
+    let ms = []
+    let pm = w.genPm()
+    let fp = './_tableTags_demo.json'
+
+    let ntg = 0
+    let wsds = new WSyncWebdataServer(w.evem(), {
+        fpTableTags: fp,
+        genTag: () => {
+            ntg++
+            return `tag-${ntg}`
+        },
+    })
+    let wsdc = new WSyncWebdataClient(w.evem())
+
+    wsds.initTableTags({ tabA: 'tag-0' }, 'useInputOnly')
+    wsdc.setTableTags({ tabA: 'tag-0' })
+
+    //伺服端有變更時通知前端(實際專案由傳輸層推播)
+    wsds.on('changeTableTags', (tableTags) => {
+        ms.push({ push: JSON.stringify(tableTags) })
+        wsdc.updateTableTags(tableTags)
+    })
+
+    //前端取該表之新資料
+    wsdc.on('refreshTable', (input) => {
+        ms.push({ refreshTable: input.tableName })
+        input.pm.resolve(`data of ${input.tableName}`)
+    })
+    wsdc.on('getData', (r) => {
+        ms.push({ getData: JSON.stringify(r) })
+        pm.resolve(ms)
+    })
+
+    wsds.updateTableTag('tabA')
+
+    console.log(await pm)
+    wsds.clearSync()
+    wsdc.clearSync()
+    fs.rmSync(fp, { force: true })
+}
+
+test()
+    .catch((err) => {
+        console.log(err)
+    })
+// => [
+//   { push: '{"tabA":"tag-1"}' },
+//   { refreshTable: 'tabA' },
+//   { getData: '{"tableName":"tabA","timeTag":"tag-1","data":"data of tabA"}' }
+// ]
+```
+
+## Breaking changes
+
+### Unreleased: diagnostic output without an `error` listener (item 158)
+* The `error` events of both parts carry `err`, `tableName`, `timeTag` or the rejected input value, which may hold tokens, user identities or data values. When **no `error` listener** is attached, they were written whole to `console.error` (`console.error('[w-sync-webdata]', { msg, err, tableName, timeTag })`). Now the output goes through `getDiag` of `wsemi` and **by default only a fixed label and a safe summary** is written:
+```alias
+// before
+console.error('[w-sync-webdata]', { msg: 'can not get table data: tabA', err: Error('...token=...'), tableName: 'tabA', timeTag: '...' })
+// now
+console.error('[w-sync-webdata] can not get table data', { errType: 'Error' })   // server side may also carry errCode, e.g. { errType: 'Error', errCode: 'ENOENT' }
+```
+* New options of both `WSyncWebdataServer` and `WSyncWebdataClient` (same as `getDiag`):
+  * `opt.logDetail`: only the boolean `true` takes effect, the output becomes `console.error(label, detail)` with the whole (masked) event content, for debugging.
+  * `opt.funLog(label, safe, detail)`: takes over the output (nothing is written to `console`), `detail` is the whole (masked) event content so you can mask or forward it yourself; its throw and returned rejection are swallowed.
+* The constructor notice `instWConverServer / instWConverClient is not an effective object, ...` also goes through the same exit (still `console.log` of a fixed text by default; `opt.funLog` can take it over).
+* An attached `error` listener still receives the unchanged event content (`{ msg, err }`, plus `tableName`, `timeTag` for the failed table); only the console fallback changed. If your tooling parsed the old console text, attach an `error` listener or use `opt.funLog`.
+* Known remainder: when a listener of your own throws (e.g. `getData`) and no `error` listener is attached, or when the `error` listener itself throws, the thrown value is still written to `console.error` by `wsemi` (`evEmit`), outside this package. Attach an `error` listener to route it to your own handling.
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-sync-webdata/WSyncWebdataServer.html).
