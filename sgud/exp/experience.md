@@ -35,7 +35,7 @@
 
 ### E05 方法掛在共用事件物件上,名稱要帶層名(2026-10-13)
 
-- 事實:同一物件被 w-converhp(`ev.stop`,`WConverhpServer.mjs:2226`)、w-serv-broadcast(`getClients`、`getMessages`、`broadcast`、`clearBroadcast`)與本套件掛方法;w-serv-broadcast 之建議書也提議在同一物件加 `dispose()`.取名 `stop` 會覆蓋 w-converhp 之關閉函數.
+- 事實:同一物件被 w-conver-hapi(`ev.stop`,`WConverhpServer.mjs:2226`)、w-serv-broadcast(`getClients`、`getMessages`、`broadcast`、`clearBroadcast`)與本套件掛方法;w-serv-broadcast 之建議書也提議在同一物件加 `dispose()`.取名 `stop` 會覆蓋 w-conver-hapi 之關閉函數.
 - 做法:釋放介面取 `clearSync`(對齊 `clearBroadcast`).新增任何掛載方法前,先 grep 各層之 `ev.xxx =`、`instWConverServer.xxx =`、`instWConverClient.xxx =`.
 
 ### E06 error 事件之兩種無聲(2026-10-13)
@@ -91,7 +91,7 @@
 
 ### E15 測試鎖排隊可逾數小時,不可把需要鎖的工作派給前景子代理(2026-10-29)
 
-- 情境:本輪 06:23 起以 `quiet-run --lock` 排隊跑測試,他套件(w-serv-broadcast、w-data-syncer、w-converhp、w-serv-orm 等)連續以 `--lock-exclusive` 跑負載試驗,`exclusive-pending.txt` 又擋住所有新的 `--lock` 請求;派出的前景子代理(需跑測試)等鎖 8951494ms(約 2.5 小時)仍未取得,主責 agent 的單次 4 小時額度幾乎耗盡(自行再排的 chain 於 09:41 才取得鎖,距上限僅 20 分鐘),改造後負載試驗與大半變異未及實跑.
+- 情境:本輪 06:23 起以 `quiet-run --lock` 排隊跑測試,他套件(w-serv-broadcast、w-data-syncer、w-conver-hapi、w-serv-orm 等)連續以 `--lock-exclusive` 跑負載試驗,`exclusive-pending.txt` 又擋住所有新的 `--lock` 請求;派出的前景子代理(需跑測試)等鎖 8951494ms(約 2.5 小時)仍未取得,主責 agent 的單次 4 小時額度幾乎耗盡(自行再排的 chain 於 09:41 才取得鎖,距上限僅 20 分鐘),改造後負載試驗與大半變異未及實跑.
 - 事實:主控之測試鎖目錄有 `web-tests`、`web-tests-b` 兩槽與 `exclusive-pending.txt`;獨佔持有者輪流跑 15~60 分鐘;基準本身的獨佔鎖等了 9m20s.
 - 做法:①動工前先列主控之測試鎖目錄看佇列;②需要鎖的工作自己串成**一個** chain 腳本(`tmp/tm-syncwebdata/chainTest.mjs`、`mutate.mjs`、`chainLoad.mjs`),排隊後先做不需鎖的工作(讀碼、改碼、eslint、文件、乾跑變異可套用性);③子代理只改檔、不跑測試(或明令不排鎖),測試由主責 agent 以單一 chain 跑;④排鎖的背景指令 `timeout` 給足(7200000),但不要讓前景子代理占住回合.
 

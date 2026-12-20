@@ -1,10 +1,10 @@
 {
   "name": "w-sync-webdata",
-  "version": "1.1.75",
+  "version": "1.1.76",
   "description": "伺服端與前端(瀏覽器或Node.js)之間的資料表更新同步器",
   "main": "dist/w-sync-webdata-server.umd.js",
   "dependencies": {
-    "wsemi": "^1.9.119"
+    "wsemi": "^1.9.120"
   },
   "devDependencies": {
     "w-package-tools": "^1.1.41"

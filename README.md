@@ -15,7 +15,7 @@ An operator for data synchronization between nodejs and browser.
 - 適用:後端資料表異動後,通知前端只重新取得有變動之表
 - 適用:前端啟動時帶入本地保存之各表時間戳,只取差異之表
 - 適用:伺服端把連續大量更新合併為一次 `changeTableTags` 事件;沒有推播時可呼叫 `pollingTableTags()` 查詢(無定時輪詢)
-- 不適用:需要套件自帶傳輸層;注入之通訊實體只作事件收發,推播與取資料須由使用端接線(推播可搭配 `w-converws`;`w-converhp` 沒有伺服端推播)
+- 不適用:需要套件自帶傳輸層;注入之通訊實體只作事件收發,推播與取資料須由使用端接線(推播可搭配 `w-conver-ws`;`w-conver-hapi` 沒有伺服端推播)
 - 不適用:需要含資料控制與同步之整合方案,請用 `w-serv-webdata`
 - 不適用:持續高頻更新下須即時推播(更新間隔持續小於約 200 毫秒時,推播延到更新停止後)
 
