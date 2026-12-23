@@ -231,7 +231,12 @@ describe('WSyncWebdataServer', function() {
         let { s } = mkServer()
         assert.throws(() => {
             s.initTableTags({ A: 'a0' }, 'invalidMode')
-        }, /invalid mode\[invalidMode\]/)
+        }, (err) => {
+
+            //P6: 訊息為固定詞彙並列出四種合法值, 不回顯傳入之mode(原為invalid mode[invalidMode])
+            assert.strict.equal(err.message, `invalid mode: must be one of 'useInputFirst', 'useStorageFirst', 'useInputOnly', 'useStorageOnly'`)
+            return true
+        })
     })
 
     it('S9 genTag拋錯時同步拋至updateTableTag之呼叫端', function() {

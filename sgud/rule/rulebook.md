@@ -65,6 +65,11 @@
 - 規則:時間戳物件之 null 視同 `{}`(前端 updateTableTags 之 null 維持原酬載不迭代),其他非純物件(wsemi `isobj` 為假)發 error 且不作用;伺服端 `updateTableTag` 之表名非有效字串發 error 且不作用;前端 `updateTableTags` 入口快照,判斷、請求與事件皆以快照為準.
 - 站點(`git grep -n --untracked "msg: 'invalid" -- src`):前端 setTableTags、updateTableTags(輪詢之回覆經此),伺服端 initTableTags、setTableTags、updateTableTag(已套);伺服端 writeTableTags(刻意不套:無輸入).
 - 測試:B4、B5/B6、B7、K8、P2、P3、S20.
+- 規則(2026-12-22 sy1001 增補,寫入目標與模式之同步拋錯):
+  1. 伺服端 `opt.fpTableTags` 為寫入目標(K3 例外):`undefined`、`null` 取預設 `./tableTags.json`,**其他無效值(空字串、全空白、非字串、含 NUL)於建構時同步拋 `invalid opt.fpTableTags: …`**,不靜默改寫預設檔;訊息不含傳入之值.讀取經 R14 之 `rd.strictPath`.
+  2. 伺服端 `initTableTags` 之 `mode` 非四值之一時拋固定訊息 `invalid mode: must be one of 'useInputFirst', 'useStorageFirst', 'useInputOnly', 'useStorageOnly'`(不回顯傳入之值);`useStorageFirst` 合併至新物件 `merge({}, tableTags, readTableTags())`,**不改寫傳入之物件**(`useInputOnly` 仍保存參照,見 §2).
+- 站點(盤點:`git grep -n --untracked "strictPath\|invalid mode\|merge(" -- src`):`strictPath` 1 處(`WSyncWebdataServer.mjs` 之 fpTableTags,已套)、`invalid mode` 1 處、`merge(` 1 處(`{}` 為首引數,已套;盤點時以 `merge({}` 驗).
+- 測試:`test/unit-serverOpt.test.mjs` P5(15 列無效值之固定訊息、檢查順序、預設路徑、有效字串原樣、getter 只讀一次)、P6(不改寫傳入物件、凍結輸入、四模式之檔案文字、無效 mode 之固定訊息且不寫檔);`test/unit-WSyncWebdataServer.test.mjs` S8(改為釘固定訊息).
 
 ### R7 釋放語意(clearSync)
 
@@ -75,9 +80,16 @@
 
 ### R8 伺服端落檔
 
-- 規則:先以 `o2j(…, false, { returnWithStateAndMsg: true, funLog })` 序列化,失敗不寫檔、不清待寫旗標、發 error(其 `err.message` 為固定詞彙、原因接於 `err.cause`,見 R13);寫入成功才記錄最後寫入內容並清待寫旗標.
-- 單一擁有者:`writeTableTagsCore`.
-- 測試:S6、S15、S19;序列化失敗之訊息與原因見 R13(E3、E3b、D-S3、F-S3).
+- 規則:
+  1. 先以 `o2j(…, false, { returnWithStateAndMsg: true, funLog })` 序列化,失敗不寫檔、不清待寫旗標、發 error(其 `err.message` 為固定詞彙、原因接於 `err.cause`,見 R13);寫入成功才記錄最後寫入內容並清待寫旗標(`isDirty` 只由 `updateTableTag` 置位).
+  2. **寫檔一律經 wsemi `fsWriteTextAtomic`(同夾暫存檔＋改名取代,2026-12-22 sy1001)**,不得就地 `fs.writeFileSync`:寫到一半中斷時舊檔位元組不變、不留半截檔、不留暫存殘檔.選項 `createParent: false`(上層資料夾不存在時失敗,不自動建立,與就地寫入相同)、`retries: 1`(Windows 目標被他行程開著時改名 `EPERM`,至多重試 1 次,**單次呼叫阻塞上限約 100ms**,實測 64~98ms〔`retries: 1` 名目 50ms〕,改名恰 2 次);檢查回傳之 `error`(不靠拋錯),失敗時回傳錯誤、**`lastWritten` 與 `isDirty` 維持**,由下次更新或 `clearSync` 重試.序列化後之內容與先前逐字相同(時間戳檔格式不變).
+  3. 寫入失敗之 `err.message` 為固定詞彙 `can not write tableTags: <wsemi 之原因詞>`(如 `operation failed (code EPERM)`),不含原生訊息與路徑;原生錯誤(含路徑)經 wsemi 之 `funLog` 取回、接為 `err.cause`(同 R13 規則 2),`err.code` 複製於其上(wsemi 前置檢查失敗只回說明字串而無 errno,以 `ERRNO_BY_PRECHECK` 對應 `ENOENT`〔上層資料夾不存在〕、`EISDIR`〔目標非一般檔〕,與 wsemi 訊息用語相耦合,升版時重驗).
+  4. `clearSync` 落檔之條件不變:有待寫者,於檔案不存在或仍為本實體最後寫入之內容時才寫(R7).
+  5. **讀取(2026-12-22 sy1001)**:`readTableTags` 之結局表——檔案不存在 → `{}`、不發事件;存在但讀取失敗、非有效 JSON(含半截檔、BOM 開頭、全空白、空檔)或非純物件(`null`、陣列、字串、數字、布林)→ **恰發一則 `error`**(`msg: 'readTableTags catch'`,`err.message` 為固定詞彙 `can not read tableTags: file is not readable | file is not valid JSON | file is not a JSON object`,不含路徑與內容,原因接 `err.cause`)並回傳 `{}`;`{}` 為有效 → 不發事件.發事件後**不停止**:`initTableTags` 繼續並以新內容寫檔.
+  6. **取捨(主控裁示,已記錄)**:損壞之時間戳檔被讀成 `{}` 後,`initTableTags`(`useInputFirst`、`useStorageFirst`、`useStorageOnly`)照常寫入新內容而覆蓋原檔——損壞檔不留備份、檔內原有時間戳(若尚有可救者)遺失;換得前端能以重建後之時間戳繼續同步,而錯誤不再靜默(一則 `error` 事件).`useInputOnly` 不讀檔,故無此事件.
+- 單一擁有者:`writeTableTagsCore`(寫)、`readTableTags`(讀).
+- 盤點:`git grep -n --untracked "writeFileSync\|fsWriteTextAtomic\|readFileSync" -- src` → `writeFileSync` 應為 0 處,`fsWriteTextAtomic` 1 處(`writeTableTagsCore`),`readFileSync` 1 處(`readTableTags`).
+- 測試:S6、S15、S19;序列化失敗之訊息與原因見 R13(E3、E3b、D-S3、F-S3);`test/unit-serverFile.test.mjs`——P3 狀態表(13 狀態×4 模式 = 52 格,每格斷言結果與事件數;`useInputOnly` 列斷言不讀檔)、事件內容(固定訊息、cause 型別、errno)、預設輸出;P4 注入(改名 `EPERM`:舊檔位元組不變、無暫存殘檔、一則事件、改名恰 2 次、待寫旗標維持而 `clearSync` 補寫成功;寫到一半 `ENOSPC`;上層資料夾不存在;目標為資料夾 `EISDIR`;序列化失敗不改名;他實體已接手時 `clearSync` 不覆蓋;阻塞上限 sanity);`test/unit-diag.test.mjs` E2(釘固定訊息與 `err.code`).
 
 ### R9 輪詢
 
@@ -87,7 +99,9 @@
 ### R10 可選等待上限 refreshTimeout
 
 - 規則:預設 0 不限(不替使用端猜時長);>0 時自派發起計時,逾時只結束等待並發 error(`refreshTable timeout[Nms]`、`refreshTags timeout[Nms]`),逾時後才到之表資料仍依 R5 提交.
-- 測試:T1、T2.
+- **有效範圍(2026-12-22 sy1001)**:`refreshTimeout` 為 0~2147483647 之整數或其數字字串(`rd.int(…, { use: 'timer', min: 0 })`,計時器上限即 Node.js 與瀏覽器之 32 位元有號整數上限),**無效值(`Infinity`、`3e9`、`2147483648`、負數、小數、`NaN`、`'0x10'`、空字串、非數字)一律視為 0(不限)**——修前超過上限者以約 1ms 觸發(瞬間逾時)、`'0x10'` 被讀成 16;`pollingDelayTime`(R9 之強制延遲)為 1~2147483647 之整數或其數字字串,**無效值一律取預設 2000**(修前超過上限者輪詢間隔約 1ms).兩者皆經 R14 之讀取器,不得自寫 `ispint`/`cint` 判斷.
+- 站點(盤點:`git grep -n --untracked "setTimeout(" -- src` 排除註解 → 前端 3 處:`refreshTable` 之 `refreshTimeout` 計時器、`pollingTableTags` 之 `refreshTimeout` 逾時計時器與 `pollingDelayTime` 強制延遲計時器,皆讀自 R14 之讀取器,已套;`rd.int(` 應為 2 處).
+- 測試:T1、T2;`test/unit-clientOpt.test.mjs`——P1 表(`refreshTimeout` 23 列)與 P2 表(`pollingDelayTime` 22 列)以攔截全域 `setTimeout` 並限定呼叫者為本檔,逐列斷言實際排程之 ms;真實計時器案(`Infinity`/`3e9`/`2147483648` 各一,證明不於 40ms 內觸發、不出 `TimeoutOverflowWarning`);假時鐘案(`'30'`、`' 30 '`、`'3e1'` 有效,`'0x10'` 不逾時).
 
 ### R11 計時器相關之測試以事件同步(規格 R-TRACE-01 之本套件摘要)
 
@@ -143,23 +157,37 @@
 
 - 背景:wsemi ≥1.9.79 之 `o2j` 序列化失敗,`returnWithStateAndMsg` 之 `msg` 改為固定詞彙 `invalid v: must be serializable to JSON`(不含原生錯誤之文字,因 `toJSON` 所拋之文字、循環參照之構造器名與屬性名可能含輸入內容);原生錯誤改經 `opt.logDetail`／`opt.funLog` 之診斷出口交出(預設靜默).本套件原以 `msg` 拼成 error 訊息,其細節出口(`opt.logDetail`／`opt.funLog`)因而失去原因(D-S3、F-S3 紅).
 - 規則:
-  1. 以 wsemi 函數之 `returnWithStateAndMsg` 之 `msg` 組成本套件 error 訊息者,訊息只含固定詞彙(`can not serialize tableTags: ` + 回傳之 `msg`),不拼原因文字.
+  1. 以 wsemi 函數之 `returnWithStateAndMsg` 之 `msg` 組成本套件 error 訊息者,訊息只含固定詞彙(`can not serialize tableTags: ` + 回傳之 `msg`),不拼原因文字.**2026-12-22 sy1001 擴及讀寫**:`readTableTags` 之 `j2o` 失敗訊息為固定詞彙 `can not read tableTags: file is not valid JSON | file is not a JSON object | file is not readable`(`j2o` 之 `msg` 為 SyntaxError 原文,不入訊息,經 `funLog` 取回為 cause);`writeTableTagsCore` 之 `fsWriteTextAtomic` 失敗訊息 `can not write tableTags: ` + wsemi 之固定原因詞(原生錯誤經其 `funLog` 取回為 cause).**注意**:`fsWriteTextAtomic`、`j2o` 交給 `funLog` 之 `detail` 為其原生錯誤(wsemi 未對其內嵌物件遮罩,路徑可能在內),故本套件之 `cause` 僅在 `err.cause` 與細節出口(`opt.logDetail`、`opt.funLog`)可見,**預設輸出恆不讀 `cause`**(規則 3);讀取之 `not readable` 站點之 `cause` 另經 `diag.copy` 遮罩(其頂層訊息中之路徑為 `***`).
   2. 原因經該函數之診斷出口 `funLog(label, safe, detail)` 取回(`detail` 為 wsemi `getDiag` 遮罩後之副本),接為 `new Error(msg, { cause })`(以「`funLog` 有無被呼叫」之旗標判斷,不以 `cause === null` 判斷——拋出值可為 `null`、`undefined`;`funLog` 未被呼叫時省略 `cause`,如 wsemi 舊版或 `o2j` 輸入為 `undefined` 之早退).此 `funLog` 只為取回:**不給 `logDetail`**(免 wsemi 自行寫 console,error 事件仍為一則),**不轉交使用端之 `opt.funLog`**(使用端只收到本套件自發之一則).
   3. 預設輸出(無 error 監聽者之安全摘要)不讀 `cause`:`diag.brief(err)` 只取 `errType`／`errCode`;`cause` 為不可列舉自有屬性(`JSON.stringify(err)` 為 `{}`),完整內容(`opt.logDetail` 之 `console.error(label, { msg, err })`、`opt.funLog` 之 detail)以 `util.inspect` 呈現 `[cause]`,測試 `dump` 即依此判細節含原因.
   4. 轉發 `writeTableTagsCore` 錯誤為事件之站點(`writeTableTags`、`clearSync`)須原樣轉發 `err`(不重包,否則丟失 `cause`).
-- 站點全集(盤點:`git grep -n --untracked "returnWithStateAndMsg" -- src` 應只有 `writeTableTagsCore` 1 處;另於 `node_modules/wsemi/src/` 搜 `returnWithStateAndMsg|diagIfAsked`,限本套件 `src` 所 import 之 wsemi 函數,2026-11-26 結果為 `cint`、`j2o`、`o2j` 含前者,僅 `o2j` 含後者):
+- 站點全集(盤點:`git grep -n --untracked "returnWithStateAndMsg" -- src` 2026-12-22 起應為 2 處(`readTableTags` 之 `j2o`、`writeTableTagsCore` 之 `o2j`),`git grep -n --untracked "fsWriteTextAtomic(" -- src` 應為 1 處;下列為 2026-11-26 之原盤點,其餘字樣照舊:應只有 `writeTableTagsCore` 1 處;另於 `node_modules/wsemi/src/` 搜 `returnWithStateAndMsg|diagIfAsked`,限本套件 `src` 所 import 之 wsemi 函數,2026-11-26 結果為 `cint`、`j2o`、`o2j` 含前者,僅 `o2j` 含後者):
 
 | # | 位置 | wsemi 函數 | 判定 | 處置 | 測試 |
 |---|---|---|---|---|---|
 | 1 | `src/WSyncWebdataServer.mjs` `writeTableTagsCore`(`o2j(nowTableTags, false, { returnWithStateAndMsg, funLog })`) | `o2j` | **已套**(規則 1、2) | 訊息固定詞彙、`funLog` 取回原因接 `cause` | D-S3、F-S3、E3、E3b、S19、G-S3 |
 | 2 | `writeTableTags` 轉發(`eeEmit('error'`) | — | 已套(規則 4) | 原樣轉發 `err` | E3、D-S3、F-S3 |
 | 3 | `clearSync` 落檔轉發(`eeEmitNow('error'`) | — | 已套(規則 4) | 同上 | E3b |
-| 4 | `readTableTags` 之 `j2o(c)` | `j2o` | 不適用 | 未帶 `returnWithStateAndMsg`,失敗回 `{}`、不取 `msg`,無訊息拼接 | — |
-| 5 | 前端 `cint(...)` 等判斷/轉型函數 | `cint` 等 | 不適用 | 未帶 `returnWithStateAndMsg`,無訊息拼接 | — |
+| 4 | `readTableTags` 之 `j2o(c, { returnWithStateAndMsg, funLog })`(2026-12-22 起) | `j2o` | **已套**(規則 1、2) | 訊息固定詞彙,`funLog` 取回之原因接 `cause`;早先「不適用」(失敗靜默回 `{}`)已作廢 | `test/unit-serverFile.test.mjs` P3 事件內容案 |
+| 5 | `writeTableTagsCore` 之 `fsWriteTextAtomic(…, { funLog })`(2026-12-22 起) | `fsWriteTextAtomic` | **已套**(規則 1、2) | 訊息 `can not write tableTags: ` + wsemi 原因詞,`funLog` 取回之原生錯誤接 `cause`;`err.code` 複製於其上 | `test/unit-serverFile.test.mjs` P4 注入案、`test/unit-diag.test.mjs` E2 |
+| 6 | 前端 `cint(...)` 等判斷/轉型函數(2026-12-22 起前端已不 import `cint`、`ispint`) | — | 不適用 | 前端讀選項改經 `getOptReader`(R14),無訊息拼接 | — |
 
-- 盤點指令(於 repo 根,bash):①`git grep -n --untracked "returnWithStateAndMsg" -- src`(應為 1 處);②`for f in $(git grep -hoE "wsemi/src/[A-Za-z0-9_]+\.mjs" -- src | sort -u | sed 's#wsemi/src/##'); do grep -lE "returnWithStateAndMsg|diagIfAsked" node_modules/wsemi/src/$f; done`(列出本套件 import 之 wsemi 函數中帶有該旗標或診斷出口者,2026-11-26 為 `cint`、`j2o`、`o2j` 三檔,其中 `diagIfAsked` 僅 `o2j`;新增之 import 或 wsemi 升版後須重跑,出現新檔即補站點);③`git grep -n --untracked "can not serialize tableTags" -- src test`(訊息只在 `writeTableTagsCore`,測試 E3 系以 `startsWith` 斷言、S19 以 `includes`).
+- 盤點指令(於 repo 根,bash):①`git grep -n --untracked "returnWithStateAndMsg" -- src`(2026-12-22 起應為 2 處:`readTableTags` 之 `j2o`、`writeTableTagsCore` 之 `o2j`;2026-11-26 原為 1 處);②`for f in $(git grep -hoE "wsemi/src/[A-Za-z0-9_]+\.mjs" -- src | sort -u | sed 's#wsemi/src/##'); do grep -lE "returnWithStateAndMsg|diagIfAsked" node_modules/wsemi/src/$f; done`(列出本套件 import 之 wsemi 函數中帶有該旗標或診斷出口者,2026-11-26 為 `cint`、`j2o`、`o2j` 三檔,其中 `diagIfAsked` 僅 `o2j`;2026-12-22 起前端不再 import `cint`,實跑為 `getOptReader`、`j2o`、`o2j` 三檔,`getOptReader` 之診斷出口〔`opt.debug === true` 才警告〕見 R14 規則 4;新增之 import 或 wsemi 升版後須重跑,出現新檔即補站點);③`git grep -n --untracked "can not serialize tableTags" -- src test`(訊息只在 `writeTableTagsCore`,測試 E3 系以 `startsWith` 斷言、S19 以 `includes`).
 - 測試:`test/unit-diag.test.mjs` D-S3、F-S3(細節含原因,修前紅)、G-S3(預設輸出不含哨兵且 console 僅一則)、E3、E3b(有 error 監聽者:`err.message` 不含哨兵、`err.cause` 含哨兵、事件一則、console 不寫;E3 為 `writeTableTags` 站點、E3b 為 `clearSync` 站點)、E3c(拋出值為 `null`、`undefined`、字串亦接回 `cause`:以有無取回之旗標判斷,不以 `cause === null` 判斷);`test/unit-WSyncWebdataServer.test.mjs` S19(BigInt:`err.cause instanceof Error`).
 - 變異(11 項 M00~M10,於鏡像根 `./tmp/` 下跑 `unit-diag` 與伺服端單元,不動 `src`;執行器與結果留存於主控任務夾之 agent-out 證據目錄(osw492k)):M00 對照 82/82 綠;M01 不接回原因(6 紅:D-S3、F-S3、E3、E3b、E3c、S19)、M02 原因拼進 `Error` 訊息(3 紅:E3、E3b、E3c;**G-S3、D-S3、F-S3 設計上存活**——預設輸出只取 `errType`,訊息不入)、M03 原因拼進事件 `msg`(其冒號前即預設輸出之標籤;G-S3 等 11 紅)、M04 取回 `safe` 而非 `detail`(6 紅)、M05 改給 `logDetail: true`(7 紅,含 G-S3 之 console 兩則)、M06 轉交使用端 `funLog`(F-S3 紅,出兩則)、M07/M08 兩轉發站點各丟 `cause`(E3 系、E3b 各自擊殺)、M09 回到修前(6 紅)、M10 以 `cause === null` 判斷有無取回(E3c 單獨擊殺).
+
+### R14 選項一律經 wsemi 之 getOptReader 讀取;前端內部完成通道一律用 genPm(2026-12-22,sy1001)
+
+- 規格(單一來源,內容不在此重述):主控 dspec 之選項讀取規格(K3 寬鬆讀、嚴格鍵之例外;V4/V11/V19 訊息格式);wsemi 之 `getOptReader`.
+- 規則:
+  1. 兩端建構子以 `getOptReader('w-sync-webdata <類名>', opt, { keys, known })` 建一個讀取器 `rd`,**只讀 `opt` 之自有屬性、每鍵只讀一次**(getter 只觸發一次;繼承之鍵與非一般物件〔陣列、類別實例、自訂原型〕之各鍵視同未給);之後各選項只經 `rd(…)`、`rd.int(…)`、`rd.strictPath(…)`、`rd.read(…)` 取值,不得再 `get(opt, …)` 或直接 `opt.xxx`.`logDetail`、`funLog`、`onTrace` 以 `rd.read` 取原值後交 `getDiag`、`getTrace`(兩者之寬鬆語意不變).
+  2. 前端:`autoPollingTableTagsForActive`(布林,無效取 `false`)、`pollingDelayTime`(1~2147483647,無效取 2000)、`refreshTimeout`(0~2147483647,無效取 0),範圍判定見 R10.伺服端:`genTag`(函數,無效取內建產生器)寬鬆讀;`fpTableTags` 為**寫入目標**,為 K3 之嚴格例外(見 R6 規則 1).
+  3. 非一般物件之 `opt`:前端各鍵皆視同未給(含 `onTrace`);伺服端一般鍵同,但嚴格鍵 `fpTableTags` 拋 `invalid opt: must be a readable object`(wsemi 之行為,`opt` 為 `null`/`undefined` 視為未給).
+  4. 只有 `opt.debug === true` 時,無效值才經 wsemi 之診斷出口輸出警告(`opt.funLog` 給了交給它,否則 `console.warn`);預設不輸出.**此警告來自 wsemi 之 `getOptReader`,不經本套件之 `diag`**,故與 R12 之「`src` 不直接呼叫 `console`」不衝突.
+  5. 前端不得拉入 Node 內建模組(此檔經 vite 打包給瀏覽器):`getOptReader`、`genPm` 皆為純 wsemi 模組,`git grep -n --untracked "from 'fs'\|from 'path'\|node:" -- src/WSyncWebdataClient.mjs` 應為 0 處.
+  6. 前端「內部完成通道」(只 resolve 不 reject 之等待物)一律 `genPm()`(`wait: genPm()`、`entry.wait.resolve()`、輪詢之等待物 `w = genPm()`),**不再自寫 `genWait`**.
+- 站點(盤點):①`git grep -n --untracked "getOptReader(" -- src` → 2 處(兩端各 1);②`git grep -n --untracked "get(opt" -- src` → 應為 0 處(伺服端 `get` 仍用於 `get(r, 'state')`、`get(errNative, 'code')`,與 `opt` 無關);③`git grep -n --untracked "genWait\|ispint\|cint" -- src` → 應為 0 處;④`git grep -n --untracked "genPm(" -- src` → 前端 4 處(`wait`、`refreshTable` 之 `pm`、`pollingTableTags` 之 `pm` 與 `w`;2026-12-22 實跑為 `WSyncWebdataClient.mjs` 330、370、596、599 行,import 不計).
+- 測試:`test/unit-clientOpt.test.mjs`(案號 R1~R4、W1、W2 為該檔內之案號,非本帳本之規則號:R1 繼承屬性不讀、R2 各鍵含存取器只讀一次、R3 非一般物件視為未給、R4 `autoPollingTableTagsForActive`、W1 原始碼不含 `genWait` 且 import `genPm`、W2 釋放時結束等待且無 `unhandledRejection`;S1 鍵快照:`logDetail` 之 getter 內改寫 `refreshTimeout` 不影響已預取之值;D1 `opt.debug === true` 時有效邊界值無警告、無效值之警告逐則釘住含標籤 `[w-sync-webdata WSyncWebdataClient]`)、`test/unit-serverOpt.test.mjs`(getter 讀一次、非一般物件拋 `invalid opt: must be a readable object`、`genTag` 釘住行為與預設標籤形狀〔`時間|6 碼 id`〕;S1 `fpTableTags` 鍵快照;D1 debug 警告含標籤 `[w-sync-webdata WSyncWebdataServer]`).
 
 ## 2. 已知限制(刻意,已寫入 JSDoc)
 
@@ -173,6 +201,10 @@
 - 伺服端 debounce 無上限:持續有更新且間隔皆小於 200ms 時,推播延至更新停止後.合併窗口改由 wsemi `debounce` 擔任(2026-10-29):每 10ms 偵測,實際於最後一次更新後 200~210ms 內觸發(原 lodash 為恰 200ms);`clearSync` 呼叫 wsemi `debounce` 之 `cancel()`(wsemi ≥1.9.33,2026-10-30 起)立即停止偵測計時器並丟棄未執行之任務.
 - 表名不得為 `__proto__`;同一事件物件只能建立一個同步器,重建前須先 clearSync;上層掛於 ORM 之監聽由上層移除.
 - 監聽器(如 `getData`)拋錯且未掛 error 監聽者、或 error 監聽器自身拋錯時,拋出值由 wsemi `evEmit` 原樣寫 `console.error`(R12 站點 5,根源在 wsemi,待其修正;使用端掛 error 監聽者即改走 error 事件).
+- 時間戳檔以「同夾暫存檔＋改名取代」寫入(R8,2026-12-22 sy1001):①上層資料夾須已存在(不自動建立);②目標不得為資料夾、連結或其他非一般檔(失敗發 error);③Windows 上目標被他行程開著(防毒、備份、檢視器)時,改名 `EPERM`,重試 1 次後失敗(舊就地寫入於此情形可成功),失敗時發 error 並保留待寫旗標,由下次更新或 `clearSync` 重試;④同夾會短暫出現暫存檔;⑤單次寫檔最多阻塞主執行緒約 100ms(實測 64~98ms)——量於 `retries: 1`,與全專案同步 fs 寫入一致,不再加大.
+- 損壞之時間戳檔(R8 規則 5、6)被視為 `{}` 並於 `initTableTags` 時以新內容覆蓋,檔內原有時間戳遺失、不留備份(主控裁示之取捨);錯誤不再靜默(一則 `error` 事件).
+- `opt` 為非一般物件(陣列、類別實例、自訂原型)時:前端各鍵視同未給(含 `onTrace`、`funLog`、`logDetail`),伺服端一般鍵同,但 `fpTableTags` 拋 `invalid opt: must be a readable object`(R14).
+- 讀取時間戳檔時之 `err.cause`(JSON 剖析失敗)為 `SyntaxError` 原物件,其訊息在新版 Node 可含內容片段;**只在 `err.cause` 與細節出口可見,預設輸出不讀**(R13 規則 3).
 
 ## 3. 可見行為變更紀錄
 
@@ -203,7 +235,16 @@
 - 變更(非破壞性;`err.message` 之變化隨 wsemi 而來):伺服端序列化失敗之 error 事件,`err.message` 為 `can not serialize tableTags: invalid v: must be serializable to JSON`(固定詞彙,不含原生錯誤之文字),原生錯誤接於 `err.cause`(不可列舉);無 error 監聽者之預設輸出不變(固定標籤與安全摘要).細節出口(`opt.logDetail`／`opt.funLog`)照舊含原因(經 `cause`).詳見 R13.
 - 下游影響:以 `err.message` 取得序列化失敗之原生原因者(舊 wsemi 下訊息內含)改讀 `err.cause`.
 
+### 2026-12-22(選項讀取與時間戳檔讀寫輪,sy1001;晚於 1.1.76 之版本起生效)
+
+- 變更(對外可見,已寫 README〈Breaking changes〉):①前端 `refreshTimeout` 超過計時器上限(`Infinity`、`3e9`、`2147483648` 等)修前瞬間逾時、`'0x10'` 被讀成 16,現皆視為 0(不限);`pollingDelayTime` 超過上限者修前輪詢間隔約 1ms,現取預設 2000;②伺服端 `opt.fpTableTags` 為空字串、全空白、非字串、含 NUL 者修前靜默改寫 `./tableTags.json`,現於建構時同步拋 `invalid opt.fpTableTags: …`(`undefined`、`null` 仍取預設);③時間戳檔存在但讀不了、非有效 JSON、非純物件(`null`、陣列、字串、數字)修前靜默當 `{}` 且無事件,現恰發一則 `error` 事件並照常重建(含 BOM 開頭與全空白檔);④時間戳檔改以暫存檔加改名取代寫入(中斷不留半截檔),寫入失敗之 `err.message` 改為固定詞彙(原生訊息與路徑移至 `err.cause`,`err.code` 保留);⑤`initTableTags(…, 'useStorageFirst')` 不再改寫傳入之物件,無效 `mode` 之訊息改固定詞彙(不回顯傳入之值);⑥`opt` 為非一般物件時之行為見 §2.
+- 不變:事件名稱、形狀與次數(除新增之讀取失敗一則)、時間戳檔格式、合併窗口與推播時機、全部選項省略時之行為、公開函數.
+- 測試連動:`test/unit-WSyncWebdataServer.test.mjs` S8(釘舊訊息 `invalid mode[…]` 改釘固定詞彙)、`test/unit-diag.test.mjs` E2(釘原生訊息含路徑改釘固定詞彙與 `err.code`).
+- 下游影響(唯讀盤點,未改下游):見該輪回報;以 `err.message` 取得寫檔失敗之原生原因者改讀 `err.cause`.
+
 ## 4. 測試與驗收對應
+
+- 2026-12-22(sy1001)新增:`test/unit-clientOpt.test.mjs`(65 案)、`test/unit-serverOpt.test.mjs`(30 案)、`test/unit-serverFile.test.mjs`(67 案);全部經 R10、R6、R8、R14 之「測試」欄對應.鑑別力:同批新測試與改寫之既有案(S8、E2)指向修前 `src`(鏡像根,內容同 HEAD)——`unit-clientOpt` 19 紅/46 過,`unit-serverOpt` 23 紅/7 過,`unit-serverFile` 41 紅/26 過,`unit-WSyncWebdataServer` S8 紅、`unit-diag` E2 紅(過者皆為維持現行行為之釘住案;P1~P6 各至少一案紅);變異驗證:127 項(對 HEAD 之 `src` 全部異動行:Client 23 行、Server 84 行所產之候選,未抽樣),第一輪擊殺 80、存活 29、逾時 18,補案後重跑存活與逾時之 47 項擊殺 43、存活 4(4 項皆等價,見 `sgud/state/state.md`).
 
 - `test/unit-WSyncWebdataClient.test.mjs`(38 條)、`test/unit-WSyncWebdataServer.test.mjs`(15 條)、既有 `test/syncdata.test.mjs`(時序指紋,正常路徑之回歸基準);`npm test` 2026-10-13 為 54/54.
 - 鑑別力:同一批新測試指向修正前之 src,只有維持現行行為之格(B1、C1、C12、B4、P2、S1/S2、S6–S9)通過,其餘皆紅.

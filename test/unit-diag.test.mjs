@@ -336,7 +336,11 @@ describe('diag(本套件自發之error於無error監聽者時之console輸出)',
             await within(fence(), 'E2')
             assert.strict.equal(got.length, 1)
             assert.strict.equal(got[0].msg, 'writeTableTags catch')
-            assert.ok(got[0].err instanceof Error && got[0].err.message.includes(SENT)) //事件之使用端自行監聽, 載荷完整
+            //事件之使用端自行監聽, 載荷完整(err為Error且帶errno); 寫檔改經fsWriteTextAtomic後, 訊息為固定詞彙(不含檔案路徑, 故不含哨兵), 目標為資料夾之前置檢查失敗對應至EISDIR(P4)
+            assert.ok(got[0].err instanceof Error)
+            assert.strict.equal(got[0].err.message, 'can not write tableTags: invalid fp: must be a file or not exist')
+            assert.strict.equal(got[0].err.code, 'EISDIR')
+            assert.ok(!got[0].err.message.includes(SENT))
         }
         finally {
             s.clearSync()

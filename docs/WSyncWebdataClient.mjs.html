@@ -45,18 +45,16 @@
     
     <section>
         <article>
-            <pre class="prettyprint source linenums"><code>import get from 'lodash-es/get.js'
-import each from 'lodash-es/each.js'
+            <pre class="prettyprint source linenums"><code>import each from 'lodash-es/each.js'
 import cloneDeep from 'lodash-es/cloneDeep.js'
 import genPm from 'wsemi/src/genPm.mjs'
 import evem from 'wsemi/src/evem.mjs'
 import haskey from 'wsemi/src/haskey.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
-import ispint from 'wsemi/src/ispint.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import iseobj from 'wsemi/src/iseobj.mjs'
-import cint from 'wsemi/src/cint.mjs'
 import isWindow from 'wsemi/src/isWindow.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import getTrace from 'wsemi/src/getTrace.mjs'
 import getDiag from 'wsemi/src/getDiag.mjs'
 import genEmit from './genEmit.mjs'
@@ -67,10 +65,10 @@ import genEmit from './genEmit.mjs'
  *
  * @class
  * @param {Object} instWConverClient 輸入通訊服務實體物件，可使用例如WConverhpClient等建立
- * @param {Object} [opt={}] 輸入設定物件，預設{}
+ * @param {Object} [opt={}] 輸入設定物件，預設{}。只讀其自有屬性且每鍵只讀一次；非一般物件(陣列、函數、類別實例等)時各鍵皆視為未給而取預設；opt.debug為true時對無效之值經wsemi之getOptReader輸出警告(opt.funLog給予時交給它，否則console.warn)
  * @param {Boolean} [opt.autoPollingTableTagsForActive=false] 輸入是否當使用者活躍時自動進行輪詢布林值，預設false
- * @param {Integer} [opt.pollingDelayTime=2000] 輸入輪詢強制延遲時間整數，單位ms，預設2000
- * @param {Integer} [opt.refreshTimeout=0] 輸入等待refreshTable與refreshTags事件回覆之上限時間整數，單位ms，預設0代表不限。逾時僅結束該次等待並發出error事件，逾時後才回覆之資料仍會依序提交
+ * @param {Integer} [opt.pollingDelayTime=2000] 輸入輪詢強制延遲時間整數，單位ms，須為1至2147483647(計時器上限)之整數或其數字字串，其餘(含超過上限、Infinity、NaN、0、負數、小數、十六進位字串)視為未給而用預設，預設2000
+ * @param {Integer} [opt.refreshTimeout=0] 輸入等待refreshTable與refreshTags事件回覆之上限時間整數，單位ms，須為0至2147483647(計時器上限)之整數或其數字字串，其餘(含超過上限、Infinity、NaN、負數、小數、十六進位字串)視為未給而用預設，預設0代表不限。逾時僅結束該次等待並發出error事件，逾時後才回覆之資料仍會依序提交
  * @param {Boolean} [opt.logDetail=false] 輸入診斷輸出是否還原為遮罩後之完整細節，只有布林true才生效，預設false(只輸出固定標籤與安全摘要)
  * @param {Function} [opt.funLog=null] 輸入診斷輸出函數，格式為(label, safe, detail)=>{}，給予時診斷輸出只交給它而不寫console，label為固定標籤，safe為只含errType與errCode之摘要，detail為遮罩後之完整細節(含錯誤訊息、表名、時間戳與輸入值，供使用端遮罩或轉送)；其拋錯與回傳promise之reject皆被吞下，預設null
  * @param {Function} [opt.onTrace=null] 輸入觀察回調函數，於內部計時器相關事件發生當下同步呼叫，傳入一個凍結之事件物件{ type, ... }，供測試以事件(而非等待時間)同步與診斷；type為'timeout'時為等待上限計時器到期(含target為'table'或'tags'，ms為refreshTimeout，target為'table'時另含tableName、timeTag〔原樣傳入之時間戳〕與reported，reported為是否因此發出error事件)，'delayStart'時為輪詢強制延遲開始(含ms為pollingDelayTime)，'delayEnd'時為輪詢強制延遲結束(含reason，'elapsed'為延遲時間到，'cleared'為clearSync提前結束，後者於clearSync呼叫期間同步發出)；回調不帶接收者呼叫，其拋錯與回傳值皆忽略，不影響同步器；clearSync之後不再呼叫，預設null
@@ -298,8 +296,14 @@ function WSyncWebdataClient(instWConverClient, opt = {}) {
     let timerDelay = null //輪詢強制延遲之計時器
     let resolveDelay = null //輪詢強制延遲之結束函數
 
+    //rd, opt之讀取器(wsemi之getOptReader: 只讀自有屬性且每鍵只讀一次, 非一般物件之opt視為各鍵皆未給; opt.debug為true時對無效值輸出警告)
+    let rd = getOptReader('w-sync-webdata WSyncWebdataClient', opt, {
+        keys: ['autoPollingTableTagsForActive', 'pollingDelayTime', 'refreshTimeout', 'onTrace', 'logDetail'],
+        known: ['autoPollingTableTagsForActive', 'pollingDelayTime', 'refreshTimeout', 'onTrace', 'logDetail', 'funLog'],
+    })
+
     //diag, 診斷輸出一律經wsemi之getDiag(依opt.logDetail與opt.funLog; 預設只出固定標籤與安全摘要, 不直接呼叫console)
-    let diag = getDiag(opt)
+    let diag = getDiag({ logDetail: rd.read('logDetail'), funLog: rd.read('funLog') })
 
     //check
     if (!iseobj(instWConverClient)) {
@@ -310,40 +314,20 @@ function WSyncWebdataClient(instWConverClient, opt = {}) {
         throw new Error(`instWConverClient is not an EventEmitter`)
     }
 
-    //autoPollingTableTagsForActive
-    let autoPollingTableTagsForActive = get(opt, 'autoPollingTableTagsForActive')
-    if (!isbol(autoPollingTableTagsForActive)) {
-        autoPollingTableTagsForActive = false //若使用後端broadcast就不用自動輪循
-    }
+    //autoPollingTableTagsForActive, 若使用後端broadcast就不用自動輪循
+    let autoPollingTableTagsForActive = rd('autoPollingTableTagsForActive', false, isbol, 'a boolean', 'false')
 
-    //pollingDelayTime
-    let pollingDelayTime = get(opt, 'pollingDelayTime')
-    if (!ispint(pollingDelayTime)) {
-        pollingDelayTime = 2000
-    }
-    pollingDelayTime = cint(pollingDelayTime)
+    //pollingDelayTime, 計時器上限為2147483647ms(超過者瀏覽器與Node.js皆改以約1ms觸發), 故以timer範圍判定; 無效取預設
+    let pollingDelayTime = rd.int('pollingDelayTime', 2000, { use: 'timer', min: 1 }, 'an integer from 1 to 2147483647')
 
-    //refreshTimeout
-    let refreshTimeout = get(opt, 'refreshTimeout')
-    if (!ispint(refreshTimeout)) {
-        refreshTimeout = 0 //預設不限, 取資料所需時間由使用端決定
-    }
-    refreshTimeout = cint(refreshTimeout)
+    //refreshTimeout, 同上, 範圍0至2147483647, 0代表不限; 預設不限, 取資料所需時間由使用端決定
+    let refreshTimeout = rd.int('refreshTimeout', 0, { use: 'timer', min: 0 }, 'an integer from 0 to 2147483647')
 
     //trace, 觀察回調(opt.onTrace), 未給時為null
-    let trace = getTrace(opt)
+    let trace = getTrace({ onTrace: rd.read('onTrace') })
 
     //eeEmit, eeEmitPm, 監聽器之同步拋錯一律攔截轉為error事件, 帶pm之事件於無人接聽或監聽器拋錯時reject該pm
     let { emit: eeEmit, emitPm: eeEmitPm, clear: clearEmit } = genEmit(instWConverClient, () => isCleared, diag)
-
-    //genWait, 內部完成通道, 只resolve不reject
-    let genWait = () => {
-        let res = null
-        let promise = new Promise((resolve) => {
-            res = resolve
-        })
-        return { promise, resolve: res }
-    }
 
     /**
      * 直接設定各資料表時間資料，供啟動時還原既有時間戳使用，傳入之物件將直接作為內部狀態(之後之更新會就地修改該物件)
@@ -390,7 +374,7 @@ function WSyncWebdataClient(instWConverClient, opt = {}) {
             dispatched: false,
             completed: false,
             timer: null,
-            wait: genWait(),
+            wait: genPm(), //內部完成通道, 只resolve不reject
         }
 
         //complete, 結束本請求之等待, 可重複呼叫
@@ -420,7 +404,7 @@ function WSyncWebdataClient(instWConverClient, opt = {}) {
             }
             else {
                 //尚未派發者不再派發, 其等待改為跟隨本請求之結束(合併同一時刻之多則推播)
-                entry.wait.promise.then(prev.complete)
+                entry.wait.then(prev.complete)
             }
         }
 
@@ -518,7 +502,7 @@ function WSyncWebdataClient(instWConverClient, opt = {}) {
                 complete()
             })
 
-        return entry.wait.promise
+        return entry.wait
     }
 
     /**
@@ -659,7 +643,7 @@ function WSyncWebdataClient(instWConverClient, opt = {}) {
             let pm = genPm()
 
             //waitPolling, 逾時或釋放時結束等待
-            let w = genWait()
+            let w = genPm() //只resolve不reject
             waitPolling = w
 
             //refreshTimeout
@@ -683,7 +667,7 @@ function WSyncWebdataClient(instWConverClient, opt = {}) {
                 }, (err) => {
                     return { state: 'error', err }
                 }),
-                w.promise,
+                w,
             ])
             if (t !== null) {
                 clearTimeout(t)
@@ -842,7 +826,7 @@ export default WSyncWebdataClient
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 20 2026 17:33:57 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 23 2026 19:54:43 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

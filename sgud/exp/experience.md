@@ -156,3 +156,23 @@
 - 做法(R13):`o2j(…, { returnWithStateAndMsg: true, funLog: (label, safe, detail) => { cause = detail } })` 取回原因,`new Error(msg, { cause })`.`funLog` 只為取回,**不給 `logDetail`**(給了 wsemi 自行寫 console,事件變兩則;`funLog` 與 `logDetail` 並給時 `funLog` 優先,故只給 `funLog` 即不輸出),**不轉交使用端 `opt.funLog`**(會多收一則 wsemi 之診斷).
 - 實測(探測腳本,未留存):`funLog` 之 `detail` 為 `getDiag` 遮罩後之 `Error` 副本(同類別,`message` 保留,`stack` 為字串);`cause` 為 `Error` 之不可列舉自有屬性,故 `JSON.stringify(err)` 為 `{}`(不經 JSON 洩漏),`util.inspect` 呈現 `[cause]: Error: …`——測試之 `dump` 無須改即走到 `cause`;預設輸出 `[ '[w-sync-webdata] writeTableTags catch', { errType: 'Error' } ]` 不含哨兵.
 - 陷阱:(1) 「把原因拼進 `Error` 訊息」之變異**不會被預設案 G-S3 擊殺**——預設輸出只取 `errType`／`errCode`(wsemi `getDiagBriefErr`),訊息根本不入,是 wsemi 之防線擋住;能擊殺它的是有 error 監聽者之案(E3、E3b 斷言 `err.message` 不含哨兵).預設案能擊殺的是「原因進入標籤或安全摘要」之變異(M03:拼進事件 `msg`,其冒號前即標籤).驗預設案之鑑別力須用後者.(2) 兩個轉發站點(`writeTableTags`、`clearSync` 之 `eeEmitNow`)共用 core 之錯誤,任一站點重包 `err` 即丟 `cause`,須各有案(E3 與 E3b),只測一個則另一站點之變異存活.(3) 變異於鏡像根(`./tmp/<案名>/mirror`,複製 `src` 與 `test`、不建目錄連結)跑:模組解析自鏡像根向上走到套件根之 `node_modules`,不動 repo 之 `src`;`src` 為 CRLF,錨點之換行須依檔案實際行尾轉換並斷言恰出現一次.
+
+## 八、選項讀取與時間戳檔讀寫(2026-12-22,sy1001)
+
+### E25 計時器選項之舊判定放行超出上限與十六進位字串;改經 `getOptReader`(R14、R10)
+- 事實:舊 `ispint`/`cint` 讀 `refreshTimeout`、`pollingDelayTime` 時,`3e9`、`2147483648`、`Infinity`(→ 1.79e308)皆通過,而 Node.js 與瀏覽器對超過 2147483647ms 之計時器改以約 1ms 觸發(`TimeoutOverflowWarning`),故逾時變瞬間、輪詢間隔變約 1ms;`'0x10'` 被讀成 16.`rd.int(key, def, { use: 'timer', min })` 之判定範圍為 `min`~2147483647 之整數或其數字字串(去頭尾空白、`'3e1'` 為 30),其餘取預設.
+- 測法:不等真實時間——以攔截全域 `setTimeout`、**只記呼叫者堆疊在 `WSyncWebdataClient.mjs` 之呼叫**(`new Error().stack` 取呼叫者列,避免 mocha 與 wsemi 自己之計時器混入)逐列斷言排程之 ms,再各以一案真實計時器證明超限值「不於 40ms 內觸發、也無 `TimeoutOverflowWarning`」(`process.on('warning')`),假時鐘案證明有效之字串值於 29ms 未逾時、30ms 逾時.
+- `getOptReader`:只讀自有屬性(含不可列舉)、每鍵一次、`opt` 非一般物件時一般鍵視為未給、嚴格鍵(`rd.strictPath`)拋 `invalid opt: must be a readable object`;`opt.debug === true` 才警告(格式 `[tag] invalid opt.key: must be <desc>, using default <defDesc>`,同 tag、key 每行程一次,出口 `opt.funLog` 否則 `console.warn`)——**測警告文字須各案用不同之 tag 與 key,否則被去重吃掉**.
+
+### E26 原子寫入(`fsWriteTextAtomic`)之行為、注入法與陷阱(R8)
+- 事實(wsemi 1.9.121 實測):回傳 `{ success }` 或 `{ error }`,不拋錯;前置檢查失敗(`createParent:false` 且上層資料夾不存在、目標為資料夾或連結)回**說明字串**(`'invalid fp: must be in an existing folder'`、`'invalid fp: must be a file or not exist'`),無 errno、不呼叫 `funLog`;原生失敗(改名 `EPERM`、寫入 `ENOSPC`)回 `Error('operation failed (code EPERM)')`(帶 `.code`),`funLog` 以 `(label, { errType, errCode }, { step: 'commit', err })` 呼叫,**`detail.err` 為原生錯誤、未遮罩**(路徑在內),故接為 `cause` 後只能在 `err.cause` 與細節出口可見.`retries: 1` 改名恰 2 次、實測單次阻塞 64~98ms(名目 50ms),`retries: 2` 約 168ms/3 次;失敗與成功皆不留暫存檔.
+- 注入法:wsemi 與本套件共用 `fs` 預設物件,測試暫時改寫 `fs.renameSync`(`EPERM`)、`fs.writeSync`/`fs.writeFileSync`(`ENOSPC`,半截寫)、`fs.readFileSync`(`EACCES`)與 `fs.existsSync`(驗預設路徑),`finally` 還原;斷言舊檔位元組不變、同夾無暫存殘檔、事件恰一則、改名次數.**斷言次數而非牆鐘時間**(阻塞時間隨負載浮動,只留 <1000ms 之 sanity).
+- 讀取之邊角(`j2o` 之 `returnWithStateAndMsg`):空字串回錯誤且不呼叫 `funLog`;全空白、BOM 開頭之合法 JSON、半截 JSON 皆回錯誤並呼叫 `funLog`(detail 為 `SyntaxError` 原物件);`null`、`[]`、`'"x"'`、`12`、`true` 回成功(須再以 `isobj` 判純物件);尾端換行無妨.`diag.copy(err)` 只遮頂層 `message` 內之 fs 路徑(→ `***`),巢狀物件不遮.
+- 取捨:損壞檔經一則 `error` 事件後被視為 `{}`,`initTableTags` 以新內容覆蓋(R8 規則 6).
+
+### E27 變異執行之判讀與補案(本輪實作時之觀察)
+- `rd(key, def, check, desc, defDesc)` 之 `desc`/`defDesc`/`tag` 僅出現於 `opt.debug === true` 之警告文字;全案不開 debug 時對它們之變異必存活,須加「`debug: true` ＋ `funLog` 收集」之案逐字斷言警告全文,才擊殺其變異(已加 `unit-clientOpt`、`unit-serverOpt` 之 D1 案;同理加 S1 案驗「鍵於進入時預取」——getter 內改寫他鍵不影響已取之值).
+- 於套件根原位置變異(mutcheck 就地改 `src`)時,「忽略 `opt.fpTableTags`」之變異體會讓測試改寫預設之 `./tableTags.json`——該檔入版控且為 `syncdata.test.mjs` 之讀寫對象,被寫入多餘鍵(如 `A`)後 `syncdata` 全紅、`git status` 出現 `M tableTags.json`.變異跑完(含中止)後必查 `git status` 與 `test/_tmp/`:以 Write 把內容還原成 HEAD 者(本檔無檔尾換行,不用 checkout)、清掉被中止之測試未及 `after` 之 `test/_tmp/<案名>/`,再跑 `syncdata`;真實 `src` 下新測試皆不寫預設檔(以「跑新測試前後 `git status --short tableTags.json` 為空」驗過).
+- 變異逾時須分清「卡住」與「慢」:第一輪以 `--test-timeout 180000` 時 18 項逾時(多為變異使等待永不完成之 `await`),重跑以 `--rerun <舊輸出夾> --status survived,timeout --test-timeout 8000 --bail` 轉為擊殺;逾時未處置不得記為擊殺.
+- 修前版對拍法:複製修前 `src`、`package.json` 與新測試用之 `test/tools` 至 `./tmp/<案名>/base/`(不建目錄連結,模組解析向上走到套件根之 `node_modules`),`quiet-run --lock --cwd <鏡像根>` 於鏡像根跑新測試,取紅/過名單;「過」者即為釘住現行行為之案,須另列.
+- eslint 8:字串一律單引號(含引號之字串改樣板字面值)、`brace-style` 要求 `{` 後各述句分行(單行 `toJSON() { throw … }` 不可).
