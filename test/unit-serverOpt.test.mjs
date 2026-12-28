@@ -7,7 +7,7 @@ import { fence, baselineTimers, settleTimers } from './tools/syncKit.mjs'
 
 //伺服端同步器之設定讀取(fpTableTags、genTag)與initTableTags之mode
 //  規格P5: fpTableTags為寫入目標(K3例外之嚴格鍵), 未給(undefined、null)用預設'./tableTags.json'; 給了而無效(空字串、全空白、非字串、含NUL)即建構時同步拋錯(訊息不含傳入之值), 不靜默改寫預設檔
-//  規格P6: initTableTags於useStorageFirst時不改寫傳入之tableTags(useInputOnly仍直接採用傳入之物件, 為既有契約); mode無效時拋固定訊息(列出四種合法值, 不含傳入之值)
+//  規格P6: initTableTags於useStorageFirst時不改寫傳入之tableTags(四種mode皆不改寫); mode無效時拋固定訊息(列出四種合法值, 不含傳入之值)
 //  讀取依wsemi之getOptReader: 只讀自有屬性, 非一般物件之opt各一般鍵視為未給、嚴格鍵拋'invalid opt: must be a readable object'
 
 //fdTmp, 測試暫存資料夾(已列gitignore), 測完刪除; 各伺服端實體一律指定fpTableTags(P5之預設路徑案以替身確認路徑, 不實際讀寫預設檔)
@@ -298,28 +298,45 @@ describe('WSyncWebdataServer 設定讀取與initTableTags', function() {
         }
     })
 
-    it('P6 其餘mode亦不改寫傳入物件(useInputFirst、useStorageOnly); useInputOnly直接採用傳入之物件(既有契約, 之後之更新會就地修改)', function() {
-        for (let mode of ['useInputFirst', 'useStorageOnly']) {
+    it('P6 其餘mode亦不改寫傳入物件(useInputFirst、useStorageOnly、useInputOnly), 其後修改傳入物件(含巢狀值)亦不影響內部狀態', function() {
+        for (let mode of ['useInputFirst', 'useStorageOnly', 'useInputOnly']) {
             let { s } = mkWithStorage('{"B":"st2"}')
             try {
-                let input = { A: 'in1' }
+                let input = { A: 'in1', N: { rev: 1 } }
                 s.initTableTags(input, mode)
                 s.updateTableTag('Z')
-                assert.strict.deepEqual(input, { A: 'in1' }, mode)
+                assert.strict.deepEqual(input, { A: 'in1', N: { rev: 1 } }, mode)
+                let tags = JSON.stringify(s.getTableTags())
+                input.A = 'x'
+                input.N.rev = 9
+                assert.strict.equal(JSON.stringify(s.getTableTags()), tags, mode)
             }
             finally {
                 s.clearSync()
             }
         }
-        let { s } = mkWithStorage('{"B":"st2"}')
-        try {
-            let input = { A: 'in1' }
-            s.initTableTags(input, 'useInputOnly')
-            s.updateTableTag('Z')
-            assert.strict.deepEqual(input, { A: 'in1', Z: 'g' }) //同一參照
+    })
+
+    it('P6 有名為length之表且時間戳為整數時, 四種mode與setTableTags之結果皆含各表', function() {
+        let storage = '{"length":9,"B":"st2"}'
+        let expected = {
+            useInputFirst: '{"length":2,"B":"st2","A":5}',
+            useStorageFirst: '{"length":9,"A":5,"B":"st2"}',
+            useInputOnly: '{"length":2,"A":5}',
+            useStorageOnly: '{"length":9,"B":"st2"}',
         }
-        finally {
-            s.clearSync()
+        for (let mode of Object.keys(expected)) {
+            let { s, fp } = mkWithStorage(storage)
+            try {
+                s.initTableTags({ length: 2, A: 5 }, mode)
+                assert.strict.equal(fs.readFileSync(fp, 'utf8'), expected[mode], mode)
+                assert.strict.equal(JSON.stringify(s.getTableTags()), expected[mode], mode)
+                s.setTableTags({ length: 0, C: 1 })
+                assert.strict.deepEqual(s.getTableTags(), { ...JSON.parse(expected[mode]), length: 0, C: 1 }, mode)
+            }
+            finally {
+                s.clearSync()
+            }
         }
     })
 

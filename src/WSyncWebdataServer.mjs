@@ -1,4 +1,5 @@
 import fs from 'fs'
+import cloneDeep from 'lodash-es/cloneDeep.js'
 import get from 'lodash-es/get.js'
 import merge from 'lodash-es/merge.js'
 import now2str from 'wsemi/src/now2str.mjs'
@@ -14,6 +15,7 @@ import isestr from 'wsemi/src/isestr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import iseobj from 'wsemi/src/iseobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import isCallbackFun from 'wsemi/src/isCallbackFun.mjs'
 import j2o from 'wsemi/src/j2o.mjs'
 import o2j from 'wsemi/src/o2j.mjs'
 import genEmit from './genEmit.mjs'
@@ -30,12 +32,12 @@ let ERRNO_BY_PRECHECK = new Map([
  * 伺服器端之資料同步器
  *
  * @class
- * @param {Object} instWConverServer 輸入通訊服務實體物件，可使用例如WConverhpServer等建立
+ * @param {Object} instWConverServer 輸入通訊服務實體物件，可使用例如WConverhpServer等建立，須具emit、on、off三個函數(含繼承而來者，故方法在原型上之類別實例亦可)，本同步器之函數將掛於其上並回傳同一物件；不具者若為有自有可列舉鍵之物件則拋錯，其餘(未給、{}、非物件等)提示後改用新建之EventEmitter
  * @param {Object} [opt={}] 輸入設定物件，預設{}。只讀其自有屬性且每鍵只讀一次；null視為未給；其他非一般物件(陣列、函數、類別實例等)時，一般之鍵視為未給而取預設，但嚴格鍵fpTableTags拋錯'invalid opt: must be a readable object'；opt.debug為true時對無效之值經wsemi之getOptReader輸出警告(opt.funLog給予時交給它，否則console.warn)
  * @param {String} [opt.fpTableTags='./tableTags.json'] 輸入儲存各資料表時間戳檔案路徑串，為寫入目標：未給(undefined、null)用預設'./tableTags.json'；給了而不是非空且非全空白之字串、或含NUL字元者，建構時同步拋錯(訊息如'invalid opt.fpTableTags: must be a non-empty string'，不含傳入之值)，不靜默改寫預設檔。時間戳檔以同夾暫存檔加改名取代寫入，故其上層資料夾須已存在(不存在時發出error事件)，且該路徑不得為資料夾、連結等非一般檔案
  * @param {Function} [opt.genTag=()=>'{random string}'] 輸入產生不重複識別碼函數，預設()=>'{random string}'
  * @param {Boolean} [opt.logDetail=false] 輸入診斷輸出是否還原為遮罩後之完整細節，只有布林true才生效，預設false(只輸出固定標籤與安全摘要)
- * @param {Function} [opt.funLog=null] 輸入診斷輸出函數，格式為(label, safe, detail)=>{}，給予時診斷輸出只交給它而不寫console，label為固定標籤，safe為只含errType與errCode之摘要，detail為遮罩後之完整細節(含錯誤訊息、檔案路徑與輸入值，供使用端遮罩或轉送)；其拋錯與回傳promise之reject皆被吞下，預設null
+ * @param {Function} [opt.funLog=null] 輸入診斷輸出函數，格式為(label, safe, detail)=>{}，給予時診斷輸出只交給它而不寫console，label為固定標籤，safe為只含errType與errCode之摘要，detail為遮罩後之完整細節(含錯誤訊息、檔案路徑與輸入值，供使用端遮罩或轉送)；其拋錯與回傳promise之reject皆被吞下，預設null。opt.debug為true時之選項警告亦交給它，形狀為(msg, { fn, reason, key })而無第三引數，msg為固定詞彙；兩者以第二引數有無reason分辨(診斷摘要只有errType、errCode)
  * @param {Function} [opt.onTrace=null] 輸入觀察回調函數，於內部事件發生當下同步呼叫，傳入一個凍結之事件物件{ type, ... }，供測試以事件(而非等待時間)同步與診斷；type為'queued'時為updateTableTag已接受並排入合併佇列(含tableName)，'flush'時為合併窗口屆滿而即將寫檔並發出changeTableTags(含dropped為被合併之較早更新數，無被合併者為0)；回調不帶接收者呼叫，其拋錯與回傳值皆忽略，不影響同步器；clearSync之後不再呼叫，預設null
  * @returns {Object} 回傳後端資料同步物件，可監聽事件changeTableTags、error，可使用函數readTableTags、writeTableTags、initTableTags、setTableTags、getTableTags、updateTableTag、clearSync。監聽器須為同步函數，其同步拋錯時轉為error事件通知，本套件自發之error若無監聽者則改經wsemi之getDiag輸出(預設為console.error，只含固定標籤與錯誤類型、錯誤代碼之安全摘要，不含錯誤訊息、檔案路徑與輸入值；完整內容須以opt.logDetail或opt.funLog取得)，不會使行程崩潰。同一事件物件只能建立一個本同步器，重建前須先呼叫clearSync；上層掛於ORM等外部物件之監聽須由上層自行移除
  * @example
@@ -264,13 +266,20 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
     //diag, 診斷輸出一律經wsemi之getDiag(依opt.logDetail與opt.funLog; 預設只出固定標籤與安全摘要, 不直接呼叫console)
     let diag = getDiag({ logDetail: rd.read('logDetail'), funLog: rd.read('funLog') })
 
-    //check
-    if (!iseobj(instWConverServer)) {
+    //isEv, 事件物件須具emit、on、off三個函數, 含繼承而來者(方法在原型上之類別實例亦可用)
+    //  先以haskey判斷emit: 非物件, 以及in判斷即拋錯之Proxy, 於此即為否而不讀其屬性
+    let isEv = haskey(instWConverServer, 'emit') &&
+        isCallbackFun(instWConverServer.emit) &&
+        isCallbackFun(instWConverServer.on) &&
+        isCallbackFun(instWConverServer.off)
+
+    //check, 不合者: 有效物件為誤傳而拋錯, 其餘(未給、{}、非物件等)改用新建之EventEmitter
+    if (!isEv) {
+        if (iseobj(instWConverServer)) {
+            throw new Error(`instWConverServer is not an EventEmitter`)
+        }
         diag('instWConverServer is not an effective object, and set instWConverServer to an EventEmitter')
         instWConverServer = evem()
-    }
-    if (!haskey(instWConverServer, 'emit')) {
-        throw new Error(`instWConverServer is not an EventEmitter`)
     }
 
     //fpTableTags, 寫入目標(K3例外之路徑鍵): 未給(undefined、null)用預設; 給了而無效(空字串、全空白、非字串、含NUL等)即同步拋錯, 不靜默改寫預設檔
@@ -427,7 +436,7 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
      * 初始化各資料表時間資料
      *
      * @memberof WSyncWebdataServer
-     * @param {Object} tableTags 輸入各資料表時間戳物件，null視同{}，其他非物件則發出error事件且不作用；mode為'useInputOnly'時傳入之物件將直接作為內部狀態(之後之更新會就地修改該物件)
+     * @param {Object} tableTags 輸入各資料表時間戳物件，未給(undefined、null)皆視同{}，但mode為'useInputOnly'時未給者發出error事件且不作用、不寫檔(此模式以傳入者完全取代檔案內容，要清空須明給{})；其他非物件則發出error事件且不作用。傳入之物件複製後才作為內部狀態，之後之更新不會修改該物件
      * @param {String} [mode='useInputFirst'] 輸入使用設定方式字串，可有'useInputFirst'代表使用傳入設定優先再與既有JSON檔設定合併，為預設值，'useStorageFirst'代表使用既有JSON檔設定優先再與傳入設定合併(合併於新物件，不改寫傳入之tableTags)，'useInputOnly'代表只使用傳入設定，'useStorageOnly'代表只使用既有JSON檔設定；非此四者則拋錯，訊息為固定詞彙(invalid mode: must be one of ...)，不含傳入之值
      * @returns {Undefined} 無回傳
      * @example
@@ -437,7 +446,7 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
      * wsds.initTableTags(tableTags, mode)
      *
      */
-    function initTableTags(tableTags = {}, mode = 'useInputFirst') {
+    function initTableTags(tableTags, mode = 'useInputFirst') {
         // mode可有:
         // useInputFirst
         // useStorageFirst
@@ -449,8 +458,8 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
             return
         }
 
-        //check, null視同{}, 其他非物件無法作為各表時間戳
-        if (tableTags === null) {
+        //check, 未給者視同{}; useInputOnly以傳入者完全取代檔案內容, 未給而視同{}會清空時間戳檔, 故同其他非物件不作用
+        if ((tableTags === undefined || tableTags === null) && mode !== 'useInputOnly') {
             tableTags = {}
         }
         if (!isobj(tableTags)) {
@@ -463,7 +472,17 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
 
         //mode
         if (mode === 'useInputOnly') {
-            nowTableTags = tableTags
+            //複製後才作為內部狀態, 與呼叫端所持之物件互不影響; 讀取其內容即拋錯者無法複製, 不作用
+            try {
+                nowTableTags = cloneDeep(tableTags)
+            }
+            catch (err) {
+                eeEmit('error', {
+                    msg: 'invalid tableTags for initTableTags',
+                    err,
+                })
+                return
+            }
         }
         else if (mode === 'useStorageOnly') {
             nowTableTags = readTableTags()
@@ -484,10 +503,10 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
     }
 
     /**
-     * 直接設定各資料表時間資料
+     * 直接設定各資料表時間資料，與目前之時間戳合併後寫入檔案
      *
      * @memberof WSyncWebdataServer
-     * @param {Object} tableTags 輸入各資料表時間戳物件，null視同{}，其他非物件則發出error事件且不作用
+     * @param {Object} tableTags 輸入各資料表時間戳物件，未給(undefined、null)皆視同{}，其他非物件則發出error事件且不作用
      * @returns {Undefined} 無回傳
      * @example
      *
@@ -523,7 +542,7 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
     }
 
     /**
-     * 直接取得各資料表時間資料，回傳者為內部狀態物件本身，不可修改
+     * 直接取得各資料表時間資料，回傳者為副本，修改它不影響內部狀態
      *
      * @memberof WSyncWebdataServer
      * @returns {Object} 回傳各資料表時間戳物件
@@ -533,17 +552,17 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
      *
      */
     function getTableTags() {
-        return nowTableTags
+        return cloneDeep(nowTableTags)
     }
 
-    //updateTableTagFlush, 合併窗口屆滿時之寫檔與推播, 推播為nowTableTags; 釋放時clearSync已呼叫debounce之cancel丟棄未執行之任務, 故釋放後不會屆滿執行(此函數同步執行, 無跨釋放之未完成部分)
+    //updateTableTagFlush, 合併窗口屆滿時之寫檔與推播, 推播為nowTableTags當下之副本(監聽器修改它不影響內部狀態與檔案); 釋放時clearSync已呼叫debounce之cancel丟棄未執行之任務, 故釋放後不會屆滿執行(此函數同步執行, 無跨釋放之未完成部分)
     let updateTableTagFlush = () => {
 
         //writeTableTags
         writeTableTags()
 
         //emit
-        eeEmit('changeTableTags', nowTableTags)
+        eeEmit('changeTableTags', cloneDeep(nowTableTags))
 
     }
 
@@ -586,8 +605,16 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
             return
         }
 
+        //tag, genTag為使用端之函數, 其內可呼叫本同步器之函數, 故取得後才讀寫內部狀態
+        let tag = genTag()
+
+        //check, 於genTag內已釋放者不再修改狀態、不排入合併佇列、不通知觀察回調
+        if (isCleared) {
+            return
+        }
+
         //modify
-        nowTableTags[tableName] = genTag()
+        nowTableTags[tableName] = tag
         isDirty = true
 
         //updateTableTagCore
@@ -604,7 +631,7 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
      * 監聽更新資料表事件，當外部監聽收到更新通知時再推播nowTableTags至前端
      *
      * @memberof WSyncWebdataServer
-     * @param {Object} nowTableTags 各資料表時間戳物件
+     * @param {Object} nowTableTags 各資料表時間戳物件，為寫檔當下之副本，修改它不影響內部狀態(同一次派發之各監聽器收到同一物件)
      * @example
      *
      * wo.on('changeTableTags', function(nowTableTags) {

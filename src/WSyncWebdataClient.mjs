@@ -1,4 +1,3 @@
-import each from 'lodash-es/each.js'
 import cloneDeep from 'lodash-es/cloneDeep.js'
 import genPm from 'wsemi/src/genPm.mjs'
 import evem from 'wsemi/src/evem.mjs'
@@ -6,6 +5,7 @@ import haskey from 'wsemi/src/haskey.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import iseobj from 'wsemi/src/iseobj.mjs'
+import isCallbackFun from 'wsemi/src/isCallbackFun.mjs'
 import isWindow from 'wsemi/src/isWindow.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import getTrace from 'wsemi/src/getTrace.mjs'
@@ -17,13 +17,13 @@ import genEmit from './genEmit.mjs'
  * 瀏覽器端之資料同步器
  *
  * @class
- * @param {Object} instWConverClient 輸入通訊服務實體物件，可使用例如WConverhpClient等建立
+ * @param {Object} instWConverClient 輸入通訊服務實體物件，可使用例如WConverhpClient等建立，須具emit、on、off(或removeListener)三個函數(含繼承而來者，故方法在原型上之類別實例亦可)，本同步器之函數將掛於其上並回傳同一物件；不具者若為有自有可列舉鍵之物件則拋錯，其餘(未給、{}、非物件等)提示後改用新建之EventEmitter
  * @param {Object} [opt={}] 輸入設定物件，預設{}。只讀其自有屬性且每鍵只讀一次；非一般物件(陣列、函數、類別實例等)時各鍵皆視為未給而取預設；opt.debug為true時對無效之值經wsemi之getOptReader輸出警告(opt.funLog給予時交給它，否則console.warn)
  * @param {Boolean} [opt.autoPollingTableTagsForActive=false] 輸入是否當使用者活躍時自動進行輪詢布林值，預設false
  * @param {Integer} [opt.pollingDelayTime=2000] 輸入輪詢強制延遲時間整數，單位ms，須為1至2147483647(計時器上限)之整數或其數字字串，其餘(含超過上限、Infinity、NaN、0、負數、小數、十六進位字串)視為未給而用預設，預設2000
- * @param {Integer} [opt.refreshTimeout=0] 輸入等待refreshTable與refreshTags事件回覆之上限時間整數，單位ms，須為0至2147483647(計時器上限)之整數或其數字字串，其餘(含超過上限、Infinity、NaN、負數、小數、十六進位字串)視為未給而用預設，預設0代表不限。逾時僅結束該次等待並發出error事件，逾時後才回覆之資料仍會依序提交
+ * @param {Integer} [opt.refreshTimeout=0] 輸入等待refreshTable與refreshTags事件回覆之上限時間整數，單位ms，須為0至2147483647(計時器上限)之整數或其數字字串，其餘(含超過上限、Infinity、NaN、負數、小數、十六進位字串)視為未給而用預設，預設0代表不限。自各該事件派發起計時，逾時僅結束該次等待並發出error事件，逾時後才回覆之資料仍會依序提交
  * @param {Boolean} [opt.logDetail=false] 輸入診斷輸出是否還原為遮罩後之完整細節，只有布林true才生效，預設false(只輸出固定標籤與安全摘要)
- * @param {Function} [opt.funLog=null] 輸入診斷輸出函數，格式為(label, safe, detail)=>{}，給予時診斷輸出只交給它而不寫console，label為固定標籤，safe為只含errType與errCode之摘要，detail為遮罩後之完整細節(含錯誤訊息、表名、時間戳與輸入值，供使用端遮罩或轉送)；其拋錯與回傳promise之reject皆被吞下，預設null
+ * @param {Function} [opt.funLog=null] 輸入診斷輸出函數，格式為(label, safe, detail)=>{}，給予時診斷輸出只交給它而不寫console，label為固定標籤，safe為只含errType與errCode之摘要，detail為遮罩後之完整細節(含錯誤訊息、表名、時間戳與輸入值，供使用端遮罩或轉送)；其拋錯與回傳promise之reject皆被吞下，預設null。opt.debug為true時之選項警告亦交給它，形狀為(msg, { fn, reason, key })而無第三引數，msg為固定詞彙；兩者以第二引數有無reason分辨(診斷摘要只有errType、errCode)
  * @param {Function} [opt.onTrace=null] 輸入觀察回調函數，於內部計時器相關事件發生當下同步呼叫，傳入一個凍結之事件物件{ type, ... }，供測試以事件(而非等待時間)同步與診斷；type為'timeout'時為等待上限計時器到期(含target為'table'或'tags'，ms為refreshTimeout，target為'table'時另含tableName、timeTag〔原樣傳入之時間戳〕與reported，reported為是否因此發出error事件)，'delayStart'時為輪詢強制延遲開始(含ms為pollingDelayTime)，'delayEnd'時為輪詢強制延遲結束(含reason，'elapsed'為延遲時間到，'cleared'為clearSync提前結束，後者於clearSync呼叫期間同步發出)；回調不帶接收者呼叫，其拋錯與回傳值皆忽略，不影響同步器；clearSync之後不再呼叫，預設null
  * @returns {Object} 回傳前端資料同步物件，可監聽事件refreshTags、beforeUpdateTableTags、refreshState、refreshTable、getData、afterUpdateTableTags、error，可使用函數setTableTags、updateTableTags、pollingTableTags、clearSync。refreshTags與refreshTable事件之輸入物件帶有pm(回覆通道)，監聽器須為同步函數，並於每條路徑以pm.resolve回傳資料或以pm.reject回傳錯誤(非同步工作須自行catch後以pm回覆)；無監聽器、或監聽器於回覆前同步拋錯時，該pm由本套件以reject終結並視為該次失敗。某表取資料失敗時不推進其時間戳並發出error事件(內容為{msg,err,tableName,timeTag})，之後再收到同一時間戳時會重拉。同一表有多個請求時只提交序號較新之回應(時間戳不倒退)，只有最新之請求會報錯；同一時刻多則推播所產生之同表請求只派發最新者，已派發而被取代之請求其批次即結束等待，故該批次之afterUpdateTableTags可能早於該表資料送達。監聽器同步拋錯時轉為error事件通知，本套件自發之error若無監聽者則改經wsemi之getDiag輸出(預設為console.error，只含固定標籤與錯誤類型之安全摘要，不含錯誤訊息、表名、時間戳與輸入值；完整內容須以opt.logDetail或opt.funLog取得)，不會使行程崩潰；getData監聽器拋錯時該表時間戳已推進，不會因此重拉。表名不得為__proto__。同一事件物件只能建立一個本同步器，重建前須先呼叫clearSync
  * @example
@@ -245,6 +245,8 @@ function WSyncWebdataClient(instWConverClient, opt = {}) {
     let latest = new Map() //各表最新一次之取資料請求
     let committed = new Map() //各表已提交之最大請求序號, 只提交序號更大之回應, 避免後發先至時時間戳倒退
     let epochTags = 0 //已套用之時間戳批次數, 供輪詢判斷其回覆是否過期
+    let epochReset = 0 //setTableTags之重設次數, 供輪詢判斷其回覆是否為重設前所送出
+    let seqReset = 0 //最後一次重設時之請求序號, 序號不大於此者皆為重設前之請求, 一律失效
     let waitPolling = null //輪詢等待時間戳回覆之內部完成通道
     let timerDelay = null //輪詢強制延遲之計時器
     let resolveDelay = null //輪詢強制延遲之結束函數
@@ -258,13 +260,20 @@ function WSyncWebdataClient(instWConverClient, opt = {}) {
     //diag, 診斷輸出一律經wsemi之getDiag(依opt.logDetail與opt.funLog; 預設只出固定標籤與安全摘要, 不直接呼叫console)
     let diag = getDiag({ logDetail: rd.read('logDetail'), funLog: rd.read('funLog') })
 
-    //check
-    if (!iseobj(instWConverClient)) {
+    //isEv, 事件物件須具emit、on與off(或removeListener)三個函數, 含繼承而來者(方法在原型上之類別實例亦可用)
+    //  先以haskey判斷emit: 非物件, 以及in判斷即拋錯之Proxy, 於此即為否而不讀其屬性
+    let isEv = haskey(instWConverClient, 'emit') &&
+        isCallbackFun(instWConverClient.emit) &&
+        isCallbackFun(instWConverClient.on) &&
+        (isCallbackFun(instWConverClient.off) || isCallbackFun(instWConverClient.removeListener))
+
+    //check, 不合者: 有效物件為誤傳而拋錯, 其餘(未給、{}、非物件等)改用新建之EventEmitter
+    if (!isEv) {
+        if (iseobj(instWConverClient)) {
+            throw new Error(`instWConverClient is not an EventEmitter`)
+        }
         diag('instWConverClient is not an effective object, and set instWConverClient to an EventEmitter')
         instWConverClient = evem()
-    }
-    if (!haskey(instWConverClient, 'emit')) {
-        throw new Error(`instWConverClient is not an EventEmitter`)
     }
 
     //autoPollingTableTagsForActive, 若使用後端broadcast就不用自動輪循
@@ -280,13 +289,22 @@ function WSyncWebdataClient(instWConverClient, opt = {}) {
     let trace = getTrace({ onTrace: rd.read('onTrace') })
 
     //eeEmit, eeEmitPm, 監聽器之同步拋錯一律攔截轉為error事件, 帶pm之事件於無人接聽或監聽器拋錯時reject該pm
-    let { emit: eeEmit, emitPm: eeEmitPm, clear: clearEmit } = genEmit(instWConverClient, () => isCleared, diag)
+    let { emit: eeEmit, emitWhen: eeEmitWhen, emitPm: eeEmitPm, clear: clearEmit } = genEmit(instWConverClient, () => isCleared, diag)
+
+    //endWaits, 結束各表進行中之等待, 使等待中之updateTableTags可結束; 其後各請求皆非該表最新者, 故不再派發亦不再報錯
+    let endWaits = () => {
+        let es = Array.from(latest.values())
+        latest.clear()
+        es.forEach((e) => {
+            e.complete()
+        })
+    }
 
     /**
-     * 直接設定各資料表時間資料，供啟動時還原既有時間戳使用，傳入之物件將直接作為內部狀態(之後之更新會就地修改該物件)
+     * 直接設定(重設)各資料表時間資料，供啟動時還原既有時間戳使用。傳入之物件複製後才作為內部狀態，之後之更新不會修改該物件。先前updateTableTags所提出之取資料請求與已送出之輪詢全部失效：其回覆不提交、不發出getData事件亦不報錯，等待中之updateTableTags照常結束
      *
      * @memberof WSyncWebdataClient
-     * @param {Object} tableTags 輸入各資料表時間戳物件，null視同{}，其他非物件則發出error事件且不作用
+     * @param {Object} tableTags 輸入各資料表時間戳物件，未給(undefined、null)皆視同{}，其他非物件、或讀取其內容即拋錯者，則發出error事件且不作用
      * @example
      *
      * let tableTags = {...}
@@ -312,8 +330,26 @@ function WSyncWebdataClient(instWConverClient, opt = {}) {
             return
         }
 
-        nowTableTags = tableTags
+        //tt, 複製後才作為內部狀態, 與呼叫端所持之物件互不影響
+        let tt = null
+        try {
+            tt = cloneDeep(tableTags)
+        }
+        catch (err) {
+            eeEmit('error', {
+                msg: 'invalid tableTags for setTableTags',
+                err,
+            })
+            return
+        }
+
+        nowTableTags = tt
+
+        //先前之取資料請求與已送出之輪詢全部失效, 否則其晚到之回覆會以舊時間戳覆蓋此次之設定
         committed.clear()
+        seqReset = seq
+        epochReset++
+        endWaits()
     }
 
     //refreshTable, 對指定表發出取資料請求, 回傳該表之等待結束時resolve之promise(恆不reject), 成敗各自以getData或error事件通知
@@ -412,8 +448,8 @@ function WSyncWebdataClient(instWConverClient, opt = {}) {
                     return
                 }
 
-                //check, 序號大於已提交者才提交
-                if (entry.seq <= (committed.get(k) || 0)) {
+                //check, 序號大於已提交者才提交, 重設後該表尚無提交者則須大於重設時之序號
+                if (entry.seq <= (committed.get(k) || seqReset)) {
                     return
                 }
                 committed.set(k, entry.seq)
@@ -421,8 +457,8 @@ function WSyncWebdataClient(instWConverClient, opt = {}) {
                 //save
                 nowTableTags[k] = v
 
-                //emit, 外部事件on可收到API回傳之數據
-                eeEmit('getData', { tableName: k, timeTag: v, data })
+                //emit, 外部事件on可收到API回傳之數據; 派發前(1ms)時間戳已被重設者不派發
+                eeEmitWhen(() => entry.seq > seqReset, 'getData', { tableName: k, timeTag: v, data })
 
             }, (err) => {
 
@@ -442,7 +478,7 @@ function WSyncWebdataClient(instWConverClient, opt = {}) {
             })
             .catch((err) => {
 
-                //結算過程之非預期錯誤(例如setTableTags傳入凍結物件而無法寫入)
+                //結算過程之非預期錯誤(例如setTableTags傳入之物件其原型上該表名為唯讀而無法寫入)
                 eeEmit('error', {
                     msg: 'can not save table data: ' + k,
                     err,
@@ -462,7 +498,7 @@ function WSyncWebdataClient(instWConverClient, opt = {}) {
      * 主動更新指定資料表之時間戳，當有新的資料表時間戳資料時調用此函數進行更新，回傳之promise恆resolve，各表之成敗以getData或error事件通知
      *
      * @memberof WSyncWebdataClient
-     * @param {Object} tableTags 輸入各資料表時間戳物件，非物件(null除外)時發出error事件且不作用
+     * @param {Object} tableTags 輸入各資料表時間戳物件，未給(undefined、null)皆代表無時間戳可更新(不取任何表，beforeUpdateTableTags等事件照發)，其他非物件則發出error事件且不作用
      * @example
      *
      * let tableTags = {...}
@@ -501,19 +537,11 @@ function WSyncWebdataClient(instWConverClient, opt = {}) {
                 newTableTags: cloneDeep(tt),
             })
 
-            //needToRefresh
-            let needToRefresh = false
-            each(tt, (v, k) => {
+            //kvs, 各表名與其時間戳; 以Object.entries走訪, 不用lodash之each(有名為length之表且時間戳為非負整數時, 會被當成類陣列而改以索引走訪)
+            let kvs = tt === null ? [] : Object.entries(tt)
 
-                //原有更新時間戳
-                let vv = nowTableTags[k]
-
-                //check
-                if (vv !== v) {
-                    needToRefresh = true
-                }
-
-            })
+            //needToRefresh, 有任一表與原有更新時間戳不同
+            let needToRefresh = kvs.some(([k, v]) => nowTableTags[k] !== v)
 
             //emit,
             eeEmit('refreshState', {
@@ -523,7 +551,7 @@ function WSyncWebdataClient(instWConverClient, opt = {}) {
             })
 
             //確認各tags的時間戳
-            each(tt, (v, k) => {
+            kvs.forEach(([k, v]) => {
 
                 //原有更新時間戳
                 let vv = nowTableTags[k]
@@ -571,7 +599,7 @@ function WSyncWebdataClient(instWConverClient, opt = {}) {
     }
 
     /**
-     * 主動觸發輪詢更新各資料表之時間戳，回傳之promise恆resolve。輪詢中重複呼叫時直接返回；等待期間若已有其他時間戳被套用，本次回覆可能較舊而捨棄
+     * 主動觸發輪詢更新各資料表之時間戳，回傳之promise恆resolve。輪詢中重複呼叫時直接返回；等待期間若已有其他時間戳被套用，或已由setTableTags重設，本次回覆可能較舊而捨棄
      *
      * @memberof WSyncWebdataClient
      * @example
@@ -599,19 +627,28 @@ function WSyncWebdataClient(instWConverClient, opt = {}) {
             let w = genPm() //只resolve不reject
             waitPolling = w
 
-            //refreshTimeout
-            let t = null
-            if (refreshTimeout > 0) {
-                t = setTimeout(() => {
-                    if (trace && !isCleared) {
-                        trace('timeout', { target: 'tags', ms: refreshTimeout })
-                    }
-                    w.resolve({ state: 'error', err: new Error(`refreshTags timeout[${refreshTimeout}ms]`) })
-                }, refreshTimeout)
-            }
-
             //emit, 外部事件on收到通知時打API去撈各資料表時間戳, 需通過pm回傳成功取得數據或失敗
-            eeEmitPm('refreshTags', { pm })
+            let t = null
+            let er = epochReset
+            eeEmitPm('refreshTags', { pm }, {
+                beforeDispatch: () => {
+
+                    //er, 送出當下之重設次數; 重設後才送出者, 其回覆不早於該次重設, 照常採用
+                    er = epochReset
+
+                    //refreshTimeout, 可選之等待上限, 自派發起計時: 於派發前即計時者, 上限極短時會先於監聽器被呼叫而逾時
+                    if (refreshTimeout > 0) {
+                        t = setTimeout(() => {
+                            if (trace && !isCleared) {
+                                trace('timeout', { target: 'tags', ms: refreshTimeout })
+                            }
+                            w.resolve({ state: 'error', err: new Error(`refreshTags timeout[${refreshTimeout}ms]`) })
+                        }, refreshTimeout)
+                    }
+
+                    return true
+                },
+            })
 
             //wait
             let r = await Promise.race([
@@ -637,7 +674,7 @@ function WSyncWebdataClient(instWConverClient, opt = {}) {
                 })
 
             }
-            else if (r.state === 'success' && r.tableTags && epochTags === ep) {
+            else if (r.state === 'success' && r.tableTags && epochTags === ep && epochReset === er) {
 
                 //updateTableTags, 假值代表無時間戳可更新(維持既有行為), 其餘交由updateTableTags檢核, 恆不reject
                 await updateTableTags(r.tableTags)
@@ -725,15 +762,8 @@ function WSyncWebdataClient(instWConverClient, opt = {}) {
             onActive = null
         }
 
-        //結束各表進行中之等待, 使等待中之updateTableTags可結束
-        let es = []
-        latest.forEach((e) => {
-            es.push(e)
-        })
-        latest.clear()
-        each(es, (e) => {
-            e.complete()
-        })
+        //結束各表進行中之等待
+        endWaits()
 
         //結束輪詢之等待與延遲
         if (waitPolling !== null) {

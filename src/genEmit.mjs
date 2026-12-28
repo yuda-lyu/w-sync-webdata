@@ -13,10 +13,10 @@ let tag = 'w-sync-webdata'
 //  直接以setTimeout包ev.emit時, 監聽器之同步拋錯即成uncaughtException而殺行程(見wsemi之evem.mjs、evEmit.mjs)
 //  輸入ev為事件物件, isCleared為是否已釋放之判斷函數, 已釋放者一律不派發(含釋放前已排程者)
 //  輸入diag為wsemi getDiag所建之診斷輸出函數(由前後端依使用端opt.logDetail與opt.funLog建立), 無error監聽者時之輸出一律經它, 預設只出固定標籤與安全摘要
-//  回傳emit(一般事件)、emitPm(帶pm之事件)、emitNow(同步派發且不受已釋放之限制, 供釋放時通報自身之錯誤)、clear(取消已排程之派發)
+//  回傳emit(一般事件)、emitWhen(派發當下仍有效才派發之一般事件)、emitPm(帶pm之事件)、emitNow(同步派發且不受已釋放之限制, 供釋放時通報自身之錯誤)、clear(取消已排程之派發)
 function genEmit(ev, isCleared, diag) {
 
-    //listenerCount, 事件物件無listenerCount時(僅有emit者)視為有監聽者
+    //listenerCount, 事件物件無listenerCount時(自製之事件物件可能只有emit、on、off)視為有監聽者
     let listenerCount = (name) => {
         if (isfun(ev.listenerCount)) {
             return ev.listenerCount(name)
@@ -24,7 +24,7 @@ function genEmit(ev, isCleared, diag) {
         return 1
     }
 
-    //evf, 交予wsemi之事件物件門面, 使其通報路徑所用之listenerCount對僅有emit之事件物件亦可用
+    //evf, 交予wsemi之事件物件門面, 使其通報路徑所用之listenerCount對無此函數之事件物件亦可用
     let evf = {
         emit: (name, ...args) => {
             return ev.emit(name, ...args)
@@ -78,8 +78,8 @@ function genEmit(ev, isCleared, diag) {
         ts.add(t)
     }
 
-    //emit, 一般事件
-    let emit = (name, ...args) => {
+    //emitWhen, 一般事件, isValid為派發當下之判斷函數, 回傳false則不派發
+    let emitWhen = (isValid, name, ...args) => {
 
         //check, 已釋放者不再排程
         if (isCleared()) {
@@ -94,9 +94,19 @@ function genEmit(ev, isCleared, diag) {
                     return false
                 }
 
+                //check, 只判斷原事件; 監聽器拋錯之通報(nm為error)不受限, 否則監聽器內使其失效後才拋出之錯誤無聲
+                if (nm === name && !isValid()) {
+                    return false
+                }
+
                 return deliver(nm, ...a)
             },
         })
+    }
+
+    //emit, 一般事件
+    let emit = (name, ...args) => {
+        emitWhen(() => true, name, ...args)
     }
 
     //emitPm, 帶pm之事件(pm位於第1個參數之pm欄位), opt.beforeDispatch為派發當下之判斷函數, 回傳false則不派發
@@ -195,6 +205,7 @@ function genEmit(ev, isCleared, diag) {
 
     return {
         emit,
+        emitWhen,
         emitPm,
         emitNow,
         clear,

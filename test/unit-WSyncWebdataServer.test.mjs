@@ -272,15 +272,16 @@ describe('WSyncWebdataServer', function() {
         assert.ok(errs[0].err.cause instanceof Error) //原生之序列化錯誤(BigInt)由o2j之診斷出口取回, 接於cause(R13)
     })
 
-    it('S20 initTableTags與setTableTags之null視同{}, 非物件發error且不作用; updateTableTag之表名非有效字串時發error且不作用', async function() {
+    it('S20 initTableTags(useInputOnly除外)與setTableTags之undefined、null視同{}, 非物件發error且不作用; updateTableTag之表名非有效字串時發error且不作用', async function() {
         let { s, of, read, tr, waitEv } = mkServer()
-        s.initTableTags(null, 'useInputOnly')
+        s.initTableTags(null)
         s.updateTableTag('A')
         await waitEv('changeTableTags', 1)
         assert.strict.deepEqual(read(), { A: 't1' })
         s.initTableTags('abc', 'useInputOnly')
         s.setTableTags(['x'])
         s.setTableTags(null)
+        s.setTableTags(undefined)
         s.updateTableTag(undefined)
         s.updateTableTag({})
         await waitEv('error', 4)
@@ -293,6 +294,119 @@ describe('WSyncWebdataServer', function() {
         ])
         //無效之表名不排入合併佇列(排入者於窗口屆滿後會再推播)
         assert.strict.deepEqual(tr.types(), ['queued', 'flush'])
+    })
+
+    for (let [label, v] of [['undefined', undefined], ['null', null]]) {
+
+        it(`S26 initTableTags於useInputOnly而tableTags為${label}時發error且不作用, 不清空時間戳檔; 明給{}者清空`, async function() {
+            let fp = fpOf()
+            fs.writeFileSync(fp, '{"A":"st1"}', 'utf8')
+            let { s, of, tr } = mkServer({ fpTableTags: fp })
+            s.initTableTags({ A: 'a0' }, 'useInputOnly')
+            s.initTableTags(v, 'useInputOnly')
+            await fence()
+            assert.strict.deepEqual(of('error'), [{ msg: 'invalid tableTags for initTableTags', err: v }])
+            assert.strict.equal(fs.readFileSync(fp, 'utf8'), '{"A":"a0"}')
+            assert.strict.deepEqual(s.getTableTags(), { A: 'a0' })
+            s.initTableTags({}, 'useInputOnly')
+            await fence()
+            assert.strict.equal(of('error').length, 1)
+            assert.strict.equal(fs.readFileSync(fp, 'utf8'), '{}')
+            assert.strict.deepEqual(tr.types(), [])
+        })
+
+        it(`S26b initTableTags於其他mode而tableTags為${label}時視同{}, 保留檔案之時間戳且不發error`, async function() {
+            for (let mode of [undefined, 'useInputFirst', 'useStorageFirst', 'useStorageOnly']) {
+                let fp = fpOf()
+                fs.writeFileSync(fp, '{"A":"st1"}', 'utf8')
+                let { s, of } = mkServer({ fpTableTags: fp })
+                s.initTableTags(v, mode)
+                await fence()
+                assert.strict.deepEqual(of('error'), [], String(mode))
+                assert.strict.equal(fs.readFileSync(fp, 'utf8'), '{"A":"st1"}', String(mode))
+                assert.strict.deepEqual(s.getTableTags(), { A: 'st1' }, String(mode))
+            }
+        })
+
+    }
+
+    it('S26c initTableTags於useInputOnly而讀取tableTags之內容即拋錯: 發error且不作用, 不拋錯亦不寫檔', async function() {
+        let fp = fpOf()
+        let { s, of } = mkServer({ fpTableTags: fp })
+        s.initTableTags({ A: 'a0' }, 'useInputOnly')
+        let e = new Error('denied')
+        s.initTableTags({
+            get B() {
+                throw e
+            },
+        }, 'useInputOnly')
+        await fence()
+        assert.strict.deepEqual(of('error').map((v) => v.msg), ['invalid tableTags for initTableTags'])
+        assert.strict.ok(of('error')[0].err === e)
+        assert.strict.deepEqual(s.getTableTags(), { A: 'a0' })
+        assert.strict.equal(fs.readFileSync(fp, 'utf8'), '{"A":"a0"}')
+    })
+
+    it('S27 changeTableTags與getTableTags交出副本: 修改之(含巢狀值)不影響內部狀態與檔案', async function() {
+        let { s, read, waitEv } = mkServer()
+        s.on('changeTableTags', (tags) => {
+            delete tags.B
+            tags.N.rev = 9
+        })
+        s.initTableTags({ A: 'a0', B: 'b0', N: { rev: 1 } }, 'useInputOnly')
+        s.updateTableTag('A')
+        await waitEv('changeTableTags', 1)
+        assert.strict.deepEqual(s.getTableTags(), { A: 't1', B: 'b0', N: { rev: 1 } })
+        let tags = s.getTableTags()
+        tags.A = 'x'
+        tags.N.rev = 9
+        s.updateTableTag('C')
+        await waitEv('changeTableTags', 2)
+        assert.strict.deepEqual(read(), { A: 't1', B: 'b0', N: { rev: 1 }, C: 't2' })
+    })
+
+    it('S28 於genTag內呼叫clearSync: 其後不修改狀態、不起計時器、不通知觀察回調', async function() {
+        //規格R7: 釋放後各寫入類函數不作用; 計時器以同步量測斷言(兩次量測之間不讓出)
+        let fp = fpOf()
+        let tr = traceRec()
+        let s = null
+        let seen = []
+        s = new WSyncWebdataServer(w.evem(), {
+            fpTableTags: fp,
+            genTag: () => {
+                s.clearSync()
+                return 'after-clear'
+            },
+            onTrace: tr.on,
+        })
+        s.on('changeTableTags', (msg) => seen.push(msg))
+        s.on('error', (msg) => seen.push(msg))
+        s.initTableTags({ A: 'a0' }, 'useInputOnly')
+        let nOpen = activeTimers()
+        s.updateTableTag('A')
+        assert.strict.equal(activeTimers(), nOpen)
+        assert.strict.deepEqual(s.getTableTags(), { A: 'a0' })
+        assert.strict.equal(fs.readFileSync(fp, 'utf8'), '{"A":"a0"}')
+        await fence()
+        assert.strict.deepEqual(tr.types(), [])
+        assert.strict.deepEqual(seen, [])
+    })
+
+    it('S28b 於genTag內重新初始化: 新時間戳寫入重新初始化後之內部狀態', function() {
+        let fp = fpOf()
+        let s = null
+        s = new WSyncWebdataServer(w.evem(), {
+            fpTableTags: fp,
+            genTag: () => {
+                s.initTableTags({ B: 'b1' }, 'useInputOnly')
+                return 't1'
+            },
+        })
+        s.initTableTags({ A: 'a0' }, 'useInputOnly')
+        s.updateTableTag('A')
+        s.clearSync()
+        assert.strict.deepEqual(s.getTableTags(), { B: 'b1', A: 't1' })
+        assert.strict.equal(fs.readFileSync(fp, 'utf8'), '{"B":"b1","A":"t1"}')
     })
 
     it('S22 無error監聽者時本套件之error改以console.error輸出(預設只含固定標籤與安全摘要, 細節見unit-diag)', async function() {

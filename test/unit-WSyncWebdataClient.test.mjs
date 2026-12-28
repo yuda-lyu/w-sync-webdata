@@ -385,9 +385,13 @@ describe('WSyncWebdataClient', function() {
     })
 
     it('C11 結算時之非預期錯誤轉為error, 批次不reject', async function() {
-        //setTableTags傳入凍結物件時無法寫入時間戳
+        //setTableTags傳入之物件其原型上該表名為唯讀時無法寫入時間戳
         let { c, of, waitEv } = mkClient()
-        c.setTableTags(Object.freeze({ A: 'a0' }))
+        c.setTableTags(Object.create({
+            get A() {
+                return 'a0'
+            },
+        }))
         c.on('refreshTable', (input) => {
             input.pm.resolve('d')
         })
@@ -449,7 +453,7 @@ describe('WSyncWebdataClient', function() {
         assert.strict.deepEqual(of('afterUpdateTableTags')[0].newTableTags, { A: 'a1', B: 'b0' })
     })
 
-    it('K8 setTableTags之null視同{}, 非物件發error且不作用, 一般物件直接作為內部狀態', async function() {
+    it('K8 setTableTags之undefined與null視同{}, 非物件發error且不作用', async function() {
         let { c, of, rec, waitEv } = mkClient()
         c.on('refreshTable', (input) => {
             input.pm.resolve('d')
@@ -462,12 +466,33 @@ describe('WSyncWebdataClient', function() {
         await waitEv('error')
         await fence()
         assert.strict.deepEqual(of('error').map((v) => v.msg), ['invalid tableTags for setTableTags'])
-        let tags = { A: 'a1' }
-        c.setTableTags(tags)
         let m = rec.mark()
-        await c.updateTableTags({ A: 'a2' })
+        c.setTableTags(undefined)
+        await c.updateTableTags({})
         await waitEv('afterUpdateTableTags', 1, m)
-        assert.strict.deepEqual(tags, { A: 'a2' })
+        assert.strict.deepEqual(of('afterUpdateTableTags')[1].oldTableTags, {})
+    })
+
+    it('B8 有名為length之表且時間戳為整數時, 各表照常比對與取資料', async function() {
+        //物件形似類陣列時亦須逐表名走訪; 時間戳為0者同
+        for (let n of [2, 0]) {
+            let { c, of, waitEv } = mkClient()
+            let reqs = []
+            c.on('refreshTable', (input) => {
+                reqs.push([input.tableName, input.timeTag])
+                input.pm.resolve('d')
+            })
+            c.setTableTags({ length: 7, A: 4 })
+            await c.updateTableTags({ length: n, A: 5 })
+            await waitEv('afterUpdateTableTags')
+            await fence()
+            assert.strict.deepEqual(reqs, [['length', n], ['A', 5]])
+            assert.strict.deepEqual(of('refreshState').map((v) => v.needToRefresh), [true])
+            assert.strict.deepEqual(of('afterUpdateTableTags')[0].oldTableTags, { length: n, A: 5 })
+            await c.updateTableTags({ length: n, A: 5 })
+            await waitEv('refreshState', 2)
+            assert.strict.deepEqual(of('refreshState').map((v) => v.needToRefresh), [true, false])
+        }
     })
 
     it('P1 P4 pollingTableTags於成功、取時間戳失敗、取資料失敗之後皆可再次輪詢', async function() {
@@ -635,23 +660,54 @@ describe('WSyncWebdataClient', function() {
         assert.strict.deepEqual(of('getData').map((v) => `${v.timeTag}:${v.data}`), ['a1:late'])
     })
 
-    it('T1c refreshTimeout逾時時, 該時間戳已於他處提交(setTableTags)者只結束等待而不發error, timeout事件之reported為false', async function() {
-        //規格R10/R11: 逾時只結束等待並發error; reported為是否因此發error, 時間戳已由他處提交者無錯可報
+    it('T1c refreshTimeout逾時時, 該時間戳已由同表較早之請求提交者只結束等待而不發error, timeout事件之reported為false', async function() {
+        //規格R10/R11: 逾時只結束等待並發error; reported為是否因此發error, 時間戳已提交者無錯可報
         let { c, of, tr, seen, waitEv } = mkClient({ refreshTimeout: 30 })
         c.setTableTags({ A: 'a0' })
+        let pmA = null
         c.on('refreshTable', (input) => {
-            seen.on({ type: 'table', tag: input.timeTag }) //不回覆
+            pmA = pmA || input.pm
+            seen.on({ type: 'table', tag: input.timeTag }) //第二次之請求不回覆
         })
-        let p = c.updateTableTags({ A: 'a1' })
-        await seen.wait((e) => e.tag === 'a1') //已派發, 等待上限自此起算
-        c.setTableTags({ A: 'a1' }) //他處已提交該時間戳
+        let p0 = c.updateTableTags({ A: 'a1' })
+        await seen.wait((e) => e.tag === 'a1')
+        let p = c.updateTableTags({ A: 'a1' }) //同一時間戳重送, 較早之請求被取代
+        await seen.wait((e) => e.tag === 'a1', 0, 2) //已派發, 等待上限自此起算
+        pmA.resolve('d') //較早之請求回覆, 提交該時間戳
+        await within(p0, 'p0')
         let te = await tr.wait((e) => e.type === 'timeout')
         assert.strict.deepEqual({ ...te }, { type: 'timeout', target: 'table', tableName: 'A', timeTag: 'a1', ms: 30, reported: false })
         await within(p, 'p') //逾時結束等待
         await waitEv('afterUpdateTableTags')
         await fence() //若逾時仍發error, 其已排程於此柵欄之前
         assert.strict.equal(of('error').length, 0)
-        assert.strict.equal(of('afterUpdateTableTags').length, 1)
+        assert.strict.equal(of('getData').length, 1)
+        assert.strict.equal(of('afterUpdateTableTags').length, 2)
+    })
+
+    it('T3 refreshTimeout為1(下限)時, refreshTags監聽器同步回覆者不逾時', async function() {
+        //規格R10: 等待上限自派發起計時; 派發本身為1ms計時器, 於派發前即計時者必先逾時
+        let { c, of, tr } = mkClient({ refreshTimeout: 1, pollingDelayTime: 1 })
+        c.on('refreshTags', ({ pm }) => {
+            pm.resolve({ A: 'a1' })
+        })
+        c.on('refreshTable', (input) => {
+            input.pm.resolve('d')
+        })
+        await c.pollingTableTags()
+        await fence()
+        assert.strict.deepEqual(of('error'), [])
+        assert.strict.deepEqual(tr.types(), ['delayStart', 'delayEnd'])
+        assert.strict.deepEqual(of('getData').map((v) => v.timeTag), ['a1'])
+    })
+
+    it('T3b refreshTimeout為1(下限)且未給onTrace時, refreshTags監聽器不回覆者仍逾時並發error', async function() {
+        //規格R10: refreshTimeout大於0即有等待上限; onTrace為選用, 未給時逾時之處理相同
+        let { c, of } = mkClient({ refreshTimeout: 1, pollingDelayTime: 1, onTrace: undefined })
+        c.on('refreshTags', () => {}) //不回覆
+        await within(c.pollingTableTags(), 'T3b')
+        await fence()
+        assert.strict.deepEqual(of('error').map((v) => [v.msg, v.err.message]), [['can not get tags data', 'refreshTags timeout[1ms]']])
     })
 
     it('T2 refreshTimeout於refreshTags不回覆時發error, 之後可再次輪詢', async function() {
@@ -744,11 +800,12 @@ describe('WSyncWebdataClient', function() {
         assert.strict.equal(st.logs.length, 1)
     })
 
-    it('N3 事件物件僅提供emit與on(無listenerCount)時, 監聽器錯誤仍以error事件通報', async function() {
+    it('N3 事件物件僅提供emit、on與off(無listenerCount)時, 監聽器錯誤仍以error事件通報', async function() {
         let ee = w.evem()
         let ev = {
             emit: (...args) => ee.emit(...args),
             on: (...args) => ee.on(...args),
+            off: (...args) => ee.off(...args),
         }
         let { c, of, waitEv } = mkClient({}, ev)
         let boom = new Error('boom')
@@ -989,9 +1046,9 @@ describe('WSyncWebdataClient opt.onTrace', function() {
                 seen.on({ type: 'tags' }) //不回覆
             })
             let p = c.pollingTableTags()
-            await clock.advance(1)
+            await clock.advance(1) //1ms後完成派發, 等待上限自此起算
             await seen.wait((e) => e.type === 'tags')
-            await clock.advance(28)
+            await clock.advance(29)
             assert.strict.deepEqual(tr.types(), [])
             await clock.advance(1)
             let te = await tr.wait((e) => e.type === 'timeout')

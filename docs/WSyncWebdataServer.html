@@ -80,7 +80,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line252">line 252</a>
+        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line254">line 254</a>
     </li></ul></dd>
     
 
@@ -190,7 +190,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入通訊服務實體物件，可使用例如WConverhpServer等建立</p></td>
+            <td class="description last"><p>輸入通訊服務實體物件，可使用例如WConverhpServer等建立，須具emit、on、off三個函數(含繼承而來者，故方法在原型上之類別實例亦可)，本同步器之函數將掛於其上並回傳同一物件；不具者若為有自有可列舉鍵之物件則拋錯，其餘(未給、{}、非物件等)提示後改用新建之EventEmitter</p></td>
         </tr>
 
     
@@ -413,7 +413,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入診斷輸出函數，格式為(label, safe, detail)=&gt;{}，給予時診斷輸出只交給它而不寫console，label為固定標籤，safe為只含errType與errCode之摘要，detail為遮罩後之完整細節(含錯誤訊息、檔案路徑與輸入值，供使用端遮罩或轉送)；其拋錯與回傳promise之reject皆被吞下，預設null</p></td>
+            <td class="description last"><p>輸入診斷輸出函數，格式為(label, safe, detail)=&gt;{}，給予時診斷輸出只交給它而不寫console，label為固定標籤，safe為只含errType與errCode之摘要，detail為遮罩後之完整細節(含錯誤訊息、檔案路徑與輸入值，供使用端遮罩或轉送)；其拋錯與回傳promise之reject皆被吞下，預設null。opt.debug為true時之選項警告亦交給它，形狀為(msg, { fn, reason, key })而無第三引數，msg為固定詞彙；兩者以第二引數有無reason分辨(診斷摘要只有errType、errCode)</p></td>
         </tr>
 
     
@@ -550,7 +550,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line627">line 627</a>
+        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line654">line 654</a>
     </li></ul></dd>
     
 
@@ -657,13 +657,13 @@
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>直接取得各資料表時間資料，回傳者為內部狀態物件本身，不可修改</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>直接取得各資料表時間資料，回傳者為副本，修改它不影響內部狀態</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line535">line 535</a>
+        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line554">line 554</a>
     </li></ul></dd>
     
 
@@ -776,7 +776,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line440">line 440</a>
+        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line449">line 449</a>
     </li></ul></dd>
     
 
@@ -886,7 +886,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入各資料表時間戳物件，null視同{}，其他非物件則發出error事件且不作用；mode為'useInputOnly'時傳入之物件將直接作為內部狀態(之後之更新會就地修改該物件)</p></td>
+            <td class="description last"><p>輸入各資料表時間戳物件，未給(undefined、null)皆視同{}，但mode為'useInputOnly'時未給者發出error事件且不作用、不寫檔(此模式以傳入者完全取代檔案內容，要清空須明給{})；其他非物件則發出error事件且不作用。傳入之物件複製後才作為內部狀態，之後之更新不會修改該物件</p></td>
         </tr>
 
     
@@ -995,7 +995,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line615">line 615</a>
+        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line642">line 642</a>
     </li></ul></dd>
     
 
@@ -1089,7 +1089,7 @@
 
             
 
-            <td class="description last"><p>各資料表時間戳物件</p></td>
+            <td class="description last"><p>各資料表時間戳物件，為寫檔當下之副本，修改它不影響內部狀態(同一次派發之各監聽器收到同一物件)</p></td>
         </tr>
 
     
@@ -1136,7 +1136,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line311">line 311</a>
+        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line320">line 320</a>
     </li></ul></dd>
     
 
@@ -1243,13 +1243,13 @@
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>直接設定各資料表時間資料</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>直接設定各資料表時間資料，與目前之時間戳合併後寫入檔案</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line498">line 498</a>
+        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line517">line 517</a>
     </li></ul></dd>
     
 
@@ -1343,7 +1343,7 @@
 
             
 
-            <td class="description last"><p>輸入各資料表時間戳物件，null視同{}，其他非物件則發出error事件且不作用</p></td>
+            <td class="description last"><p>輸入各資料表時間戳物件，未給(undefined、null)皆視同{}，其他非物件則發出error事件且不作用</p></td>
         </tr>
 
     
@@ -1412,7 +1412,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line573">line 573</a>
+        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line592">line 592</a>
     </li></ul></dd>
     
 
@@ -1575,7 +1575,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line408">line 408</a>
+        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line417">line 417</a>
     </li></ul></dd>
     
 
@@ -1687,7 +1687,7 @@
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 28 2026 07:27:00 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 29 2026 00:04:26 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

@@ -34,3 +34,20 @@
 - 驗證(2026-11-26 本輪):`npm test` 139 passing ×5(quiet-run --lock)、`npm pack` 解開目錄 139 passing、`unit-diag` ×20 全綠、eslint 0 error、變異 11/11 符合預期;細節見上方〈本輪(osw492k,第 492 項批 10 下游連動)結論〉.以下為前輪:
 - 驗證(2026-10-31):`npm test` 136 passing ×5(quiet-run --lock)、eslint 0 error、變異 13/13;細節見〈前一輪(syncweb,第 158 項)結論〉.以下為更前一輪:
 - 驗證:2026-10-30 本輪 `npm test` 87 passing(含 `unit-timeKit` 3 案;伺服端新增 S23b/S23c/S23d/S24/S25 共 5 案)、eslint 0 error;變異 M01~M06 與負載執行器實跑見報告 `agent-out/a-syncweb-修正報告.md`;2026-10-29 之負載與變異結果見報告 `agent-out/tm-syncwebdata2-修正報告.md`.
+
+## 2026-12-28(sy1769)自 state.md 搬出:sy1001 輪
+
+更新日期:2026-12-22(sy1001:選項讀取與時間戳檔讀寫修正輪結束時).歷輪結論(2026-11-26 以前之各輪與其驗證紀錄)已逐字搬至 `sgud/state/state_rounds_20261222.md`.
+
+## 本輪(sy1001,2026-12-22,選項讀取與時間戳檔讀寫)結論
+
+- **屬實(六項,皆已修)**:①②前端 `refreshTimeout`、`pollingDelayTime` 超過計時器上限(`Infinity`、`3e9`、`2147483648`)修前約 1ms 觸發,`'0x10'` 被讀成 16;③時間戳檔損壞(半截、非 JSON、非純物件)修前靜默當 `{}` 且 `initTableTags` 隨即覆蓋;④就地寫入於中斷時留半截檔;⑤`fpTableTags` 無效值(空字串、全空白、`123`、陣列)靜默改寫 `./tableTags.json`;⑥`useStorageFirst` 改寫傳入物件、無效 `mode` 訊息回顯輸入.
+- **修法**:兩端選項改經 `getOptReader`(R14、R10);`readTableTags` 經 `j2o` 判定,存在而不可讀即恰發一則固定詞彙 `error` 並回 `{}`(R8 規則 5、6);寫檔改 `fsWriteTextAtomic`(`createParent: false`、`retries: 1`,實測單次阻塞 64~98ms,R8 規則 1~4);`fpTableTags` 為嚴格鍵(R6);前端 `genWait` 換 `genPm`.
+- **取捨(主控裁示,已記帳本)**:損壞檔於 `initTableTags` 被新內容覆蓋、不留備份(R8 規則 6);寫入失敗之 `err.message` 為固定詞彙,原生錯誤與路徑移至 `err.cause`、`err.code` 保留(R13).
+- 變異驗證(對 HEAD 之 `src` 全部異動行,Client 23 行、Server 84 行,127 個候選、未抽樣):第一輪擊殺 80、存活 29、逾時 18,依處置補 `unit-clientOpt`/`unit-serverOpt`/`unit-serverFile` 之案並以 `--test-timeout 8000 --bail` 重跑 47 項:擊殺 43、存活 4;4 項皆為等價(`rd` 預設值 `false` 與 `undefined` 之唯一消費者為真值判斷、`min` 與 `use: 'timer'` 之範圍交集重複、`merge(undefined, …)` 等於 `merge({}, …)`),證據留存於主控任務夾 agent-out 之 `sy1001-mutcheck/`.
+- 非破壞性之外之對外變更(README〈Breaking changes〉「Later than 1.1.76」):見規則帳本 §3 之 2026-12-22 條.
+
+## 最近一次驗證/發布
+
+- 發布:無(`package.json` 版本 1.1.76,本輪不改 version;`wsemi` 相依 ^1.9.121).
+- 驗證(2026-12-22 本輪):`npm test` 301 passing(原 139 + 新增 162)1 次、複製至另一工作目錄之全套 301 passing 1 次、八個測試檔依序(`--no-parallel`)連跑 20 次皆 301 passing(0 次異常);eslint 0 error(`src` 三檔與五個動過之測試檔);jsdoc 無 ERROR;readme-lint、private-guard 通過;修前鏡像上新測試與改寫之 S8、E2 共 85 紅/159 過(見規則帳本 §4);變異 127 項,擊殺 123、等價存活 4.

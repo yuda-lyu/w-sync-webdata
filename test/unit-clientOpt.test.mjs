@@ -336,9 +336,9 @@ describe('WSyncWebdataClient 計時器選項(refreshTimeout、pollingDelayTime)'
                 seen.on({ type: 'tags' }) //不回覆
             })
             let p = c.pollingTableTags()
-            await clock.advance(1)
+            await clock.advance(1) //1ms後完成派發, 等待上限自此起算
             await seen.wait((e) => e.type === 'tags')
-            await clock.advance(28)
+            await clock.advance(29)
             assert.strict.deepEqual(tr.types(), [])
             await clock.advance(1)
             let te = await tr.wait((e) => e.type === 'timeout')

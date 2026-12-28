@@ -2,7 +2,7 @@
 
 本檔記當前已開發功能之最新狀態:做到哪裡、對應之規則帳本條目與測試檔、已知缺口與待辦、最近一次驗證或發布之版本.只記現況、不寫過程(過程寫入 `sgud/exp/experience.md`).
 
-更新日期:2026-12-22(sy1001:選項讀取與時間戳檔讀寫修正輪結束時).歷輪結論(2026-11-26 以前之各輪與其驗證紀錄)已逐字搬至 `sgud/state/state_rounds_20261222.md`.
+更新日期:2026-12-28(sy1769:重設失效、副本、事件物件判定修正輪結束時).歷輪結論與其驗證紀錄(2026-12-22 以前)已逐字搬至 `sgud/state/state_rounds_20261222.md`.
 
 ## 功能與規則對應
 
@@ -20,30 +20,30 @@
 | 前端選項讀取經 wsemi `getOptReader`(只讀自有屬性、每鍵一次);`refreshTimeout`(0~2147483647,無效視為 0)、`pollingDelayTime`(1~2147483647,無效取 2000)之範圍;內部完成通道改 wsemi `genPm` | 完成(2026-12-22,sy1001;晚於 1.1.76 之版本起生效) | R10、R14 | `test/unit-clientOpt.test.mjs`(65 案) |
 | 伺服端 `opt.fpTableTags` 為寫入目標之嚴格鍵(無效即建構時同步拋錯,`undefined`/`null` 取預設);`initTableTags` 之 `useStorageFirst` 不改寫傳入物件、無效 `mode` 為固定詞彙訊息 | 完成(2026-12-22,sy1001) | R6、R14 | `test/unit-serverOpt.test.mjs`(30 案)、`test/unit-WSyncWebdataServer.test.mjs` S8 |
 | 時間戳檔讀取失敗發恰一則 `error` 事件(不存在與 `{}` 不發)、寫入改暫存檔加改名取代(wsemi `fsWriteTextAtomic`),寫入失敗訊息為固定詞彙、保留待寫旗標 | 完成(2026-12-22,sy1001) | R8、R13 | `test/unit-serverFile.test.mjs`(67 案:P3 13 狀態 × 4 模式、P4 注入案)、`test/unit-diag.test.mjs` E2 |
+| 前端 `setTableTags` 重設後,先前之取資料請求與輪詢全部失效 | 完成(2026-12-28,sy1769;晚於 1.1.79 之版本起生效) | R15、R5、R9 | `test/unit-resetTags.test.mjs` |
+| 事件物件以 `emit`、`on`、`off` 三個函數(含繼承者;前端可以 `removeListener` 代 `off`)判定 | 完成(2026-12-28,sy1769) | R16 | `test/unit-emitter.test.mjs` |
+| 傳入之時間戳物件複製後才作為內部狀態,`getTableTags` 與 `changeTableTags` 交出副本 | 完成(2026-12-28,sy1769) | R17 | `test/unit-resetTags.test.mjs` Q7 各案、`test/unit-WSyncWebdataServer.test.mjs` S27、`test/unit-serverOpt.test.mjs` P6 |
+| `initTableTags` 於 `useInputOnly` 而未給時間戳者發 error 且不寫檔;`genTag` 內釋放者其後不作用;`refreshTags` 之等待上限自派發起計時;名為 `length` 之表照常比對 | 完成(2026-12-28,sy1769) | R6、R7、R10、R18 | S26/S26b/S26c、S28/S28b、T3、B8 |
 
-## 本輪(sy1001,2026-12-22,選項讀取與時間戳檔讀寫)結論
+## 本輪(sy1769,2026-12-28,外審發現之修正)結論
 
-- **屬實(六項,皆已修)**:①②前端 `refreshTimeout`、`pollingDelayTime` 超過計時器上限(`Infinity`、`3e9`、`2147483648`)修前約 1ms 觸發,`'0x10'` 被讀成 16;③時間戳檔損壞(半截、非 JSON、非純物件)修前靜默當 `{}` 且 `initTableTags` 隨即覆蓋;④就地寫入於中斷時留半截檔;⑤`fpTableTags` 無效值(空字串、全空白、`123`、陣列)靜默改寫 `./tableTags.json`;⑥`useStorageFirst` 改寫傳入物件、無效 `mode` 訊息回顯輸入.
-- **修法**:兩端選項改經 `getOptReader`(R14、R10);`readTableTags` 經 `j2o` 判定,存在而不可讀即恰發一則固定詞彙 `error` 並回 `{}`(R8 規則 5、6);寫檔改 `fsWriteTextAtomic`(`createParent: false`、`retries: 1`,實測單次阻塞 64~98ms,R8 規則 1~4);`fpTableTags` 為嚴格鍵(R6);前端 `genWait` 換 `genPm`.
-- **取捨(主控裁示,已記帳本)**:損壞檔於 `initTableTags` 被新內容覆蓋、不留備份(R8 規則 6);寫入失敗之 `err.message` 為固定詞彙,原生錯誤與路徑移至 `err.cause`、`err.code` 保留(R13).
-- 變異驗證(對 HEAD 之 `src` 全部異動行,Client 23 行、Server 84 行,127 個候選、未抽樣):第一輪擊殺 80、存活 29、逾時 18,依處置補 `unit-clientOpt`/`unit-serverOpt`/`unit-serverFile` 之案並以 `--test-timeout 8000 --bail` 重跑 47 項:擊殺 43、存活 4;4 項皆為等價(`rd` 預設值 `false` 與 `undefined` 之唯一消費者為真值判斷、`min` 與 `use: 'timer'` 之範圍交集重複、`merge(undefined, …)` 等於 `merge({}, …)`),證據留存於主控任務夾 agent-out 之 `sy1001-mutcheck/`.
-- 非破壞性之外之對外變更(README〈Breaking changes〉「Later than 1.1.76」):見規則帳本 §3 之 2026-12-22 條.
+- 九條發現全部重現成立;修八條、只補文件一條(選項警告交給 `opt.funLog` 之形狀,屬 wsemi 共用函數,R14 規則 4).另併做排程第 1502 項(事件物件之 `emit` 檢查,R16).
+- 對外變更見 README〈Breaking changes〉「Later than 1.1.79」與規則帳本 §3 之 2026-12-28 條.
+- 變異驗證(對 HEAD 之 `src` 異動行產生 169 項,未抽樣):第一輪擊殺 162、存活 7、逾時 0;補 T3b 後重跑其中 2 項皆轉為被殺,其餘 5 項為等價(起始值只作相等或大小比較、重複之清空、不被使用之回傳值),以 611 個隨機情境 0 處不同為證.
 
 ## 已知缺口
 
 - 預設 `refreshTimeout=0` 等已知限制見規則帳本 §2.
 - `test/unit-WSyncWebdataClient.test.mjs` 之 C12(同 tag 持續重送,真實時間間隔)保留 `sleep`(A 類,規格即真實時間間隔),其「重送期間 getData 已送達」斷言對負載仍敏感,本輪負載試驗未見失敗.
 - 伺服端 S10/S18、S21、S11~S14、S16 與前端 C2(第二案)以外之否定窗仍用 `sleep`(A 類).
-- 無(伺服端 `debounce` 無 `cancel` 之缺口已於 2026-10-30 隨 wsemi 1.9.33 解除,見 R11 規則 5).
-
 - 監聽器(如 `getData`)拋錯且未掛 error 監聽者、或 error 監聽器自身拋錯時,拋出值仍由 wsemi `evEmit` 原樣寫 `console.error`(R12 站點 5,待 wsemi 修正);`pollingTableTags catch` 站點(`eeEmit('error'` 之 `pollingTableTags catch`)無公開入口可觸發,僅由站點同經 `deliver` 與靜態盤點覆蓋.
 - w-serv-webdata(唯一直接依賴者)建立本套件時未傳 `opt`,其 `logDetail`/`funLog` 未轉送(見 E23 下游).
 - 寫入失敗之錯誤碼對照 `ERRNO_BY_PRECHECK` 與 wsemi `fsWriteTextAtomic` 之前置檢查訊息字樣耦合(該函式之前置檢查失敗不帶 errno);wsemi 改字樣時須同步(R8 規則 2).
 - `fsWriteTextAtomic` 與 `j2o` 之 `funLog` 細節為原生錯誤(`SyntaxError` 可含內容片段),本套件原樣接為 `err.cause`,僅 `err.cause` 與細節出口可見,預設輸出不讀(R13 規則 3、規則帳本 §2).
 - `opt` 為非一般物件(陣列、類別實例)時:前端各鍵視同未給(含 `onTrace`、`funLog`),伺服端 `fpTableTags` 拋 `invalid opt: must be a readable object`(規則帳本 §2、R14).
-- README〈Breaking changes〉中較早之「Unreleased: diagnostic output …(item 158)」標題之時態已過時(該變更已於已發布版本內),下次改動該段時改以版號界定.
+- w-serv-webdata 兩端先以「至少一個自有可列舉鍵」判定事件物件,方法全在原型上之類別實例經該套件使用時仍受其限(`sgud/feedback/feedback.md` 之 #7,須該套件配合).
 
 ## 最近一次驗證/發布
 
-- 發布:無(`package.json` 版本 1.1.76,本輪不改 version;`wsemi` 相依 ^1.9.121).
-- 驗證(2026-12-22 本輪):`npm test` 301 passing(原 139 + 新增 162)1 次、複製至另一工作目錄之全套 301 passing 1 次、八個測試檔依序(`--no-parallel`)連跑 20 次皆 301 passing(0 次異常);eslint 0 error(`src` 三檔與五個動過之測試檔);jsdoc 無 ERROR;readme-lint、private-guard 通過;修前鏡像上新測試與改寫之 S8、E2 共 85 紅/159 過(見規則帳本 §4);變異 127 項,擊殺 123、等價存活 4.
+- 發布:無(`package.json` 版本 1.1.79,本輪不改 version).
+- 驗證(2026-12-28,sy1769):`npm test` 372 passing、0 failing;eslint 0 error;jsdoc 可產出(輸出至暫存夾,未動 `docs`);readme-lint、private-guard、eol-check 通過;新舊對拍 947 列 0 處不同(不含刻意改變之情境);直接依賴者 w-serv-webdata 之單元測試分別接修前與現行之 `src`,結果相同.

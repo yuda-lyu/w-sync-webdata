@@ -141,8 +141,12 @@ let clientSites = [
         })
         await c.updateTableTags({ [`tab-${SENT}`]: `tag-${SENT}` })
     }),
-    mkSite('C4', 'can not save table data', 'TypeError', {}, async (c) => { //setTableTags傳入凍結物件而無法寫入, 其訊息含表名
-        c.setTableTags(Object.freeze({}))
+    mkSite('C4', 'can not save table data', 'TypeError', {}, async (c) => { //setTableTags傳入之物件其原型上該表名為唯讀而無法寫入, 其訊息含表名
+        c.setTableTags(Object.create({
+            get [`tab-${SENT}`]() {
+                return 'tag-0'
+            },
+        }))
         c.on('refreshTable', (input) => {
             input.pm.resolve('d')
         })
