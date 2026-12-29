@@ -7,6 +7,7 @@ import { fence, within, activeTimers, baselineTimers, settleTimers } from './too
 
 //前端setTableTags(重設本地時間戳)之語意, 規則見sgud/rule/rulebook.md之R15、R17
 //  規格R15: 重設時, 先前已提出之取資料請求(refreshTable)與已送出之輪詢(refreshTags)全部失效: 其回覆不提交、不發getData亦不報錯, 等待者照常結束(updateTableTags之promise仍resolve, afterUpdateTableTags照發); 重設後才提出者照常
+//    已送出之輪詢於重設當下即結束, 不論其處於等待回覆、等待各表或強制延遲, 其計時器一併清除, 其後之回覆、失敗與逾時皆不作用亦不報錯; 隨即再呼叫pollingTableTags者照常送出
 //  規格R17: 傳入之物件複製後才作為內部狀態, 同步器不改寫傳入之物件, 呼叫端其後之修改亦不影響同步器
 
 //cs, 各案所建立之前端同步器, 每案結束時釋放
@@ -204,6 +205,135 @@ describe('WSyncWebdataClient setTableTags', function() {
         assert.deepEqual(await peek(), { A: 'v2' })
     })
 
+    for (let reply of ['resolve', 'reject', '不回覆']) {
+        it(`Q9 等待輪詢回覆時重設(其後${reply}): 該次輪詢當下結束並清除等待上限計時器, 隨即再輪詢者照常送出並採用其回覆, 舊回覆不作用亦不報錯`, async function() {
+            let { c, tr, of, reqs, polls, seen, peek } = mk({ refreshTimeout: 60000, pollingDelayTime: 1 })
+            c.setTableTags({ A: 'v1' })
+            let p1 = c.pollingTableTags()
+            await seen.wait((e) => e.type === 'tags')
+            let n1 = activeTimers()
+            c.setTableTags({ A: 'v2' })
+            assert.equal(n1 - activeTimers(), 1) //等待上限之計時器(60000ms)
+            let p2 = c.pollingTableTags() //同一時刻隨即再輪詢
+            await within(p1, 'p1')
+            await seen.wait((e) => e.type === 'tags', 0, 2)
+            c.pollingTableTags() //第二次輪詢仍進行中(前一次之結束不得使其狀態被清除), 直接返回
+            await fence()
+            assert.equal(polls.length, 2)
+            if (reply !== '不回覆') {
+                polls[0][reply](reply === 'resolve' ? { A: 'old' } : new Error('old'))
+            }
+            await fence()
+            assert.equal(reqs.length, 0)
+            polls[1].resolve({ A: 'v3' })
+            await seen.wait((e) => e.tag === 'v3')
+            reqs[0].pm.resolve('d')
+            await within(p2, 'p2')
+            assert.deepEqual(await peek(), { A: 'v3' })
+            assert.deepEqual(of('getData'), [{ tableName: 'A', timeTag: 'v3', data: 'd' }])
+            assert.deepEqual(of('error'), [])
+            assert.deepEqual(tr.events.map((e) => ({ ...e })), [{ type: 'delayStart', ms: 1 }, { type: 'delayEnd', reason: 'elapsed' }]) //只有第二次輪詢進入強制延遲
+        })
+    }
+
+    it('Q9b 輪詢之回覆已到而尚未採用時重設: 不採用', async function() {
+        let { c, of, reqs, polls, seen, peek } = mk({ pollingDelayTime: 1 })
+        let p = c.pollingTableTags()
+        await seen.wait((e) => e.type === 'tags')
+        polls[0].resolve({ A: 'old' })
+        c.setTableTags({ A: 'v2' }) //與回覆同一時刻
+        await within(p, 'p')
+        assert.deepEqual(await peek(), { A: 'v2' })
+        assert.equal(reqs.length, 0)
+        assert.deepEqual(of('error'), [])
+    })
+
+    it('Q9c 輪詢等待各表資料時重設: 該次輪詢結束而不進入強制延遲, 隨即再輪詢者照常送出', async function() {
+        let { c, tr, of, reqs, polls, seen } = mk({ pollingDelayTime: 5000 })
+        let p1 = c.pollingTableTags()
+        await seen.wait((e) => e.type === 'tags')
+        polls[0].resolve({ A: 'v1' })
+        await seen.wait((e) => e.tag === 'v1')
+        c.setTableTags({ A: 'v2' })
+        let p2 = c.pollingTableTags()
+        await within(p1, 'p1')
+        await seen.wait((e) => e.type === 'tags', 0, 2)
+        assert.deepEqual(tr.types(), [])
+        reqs[0].pm.resolve('late')
+        await fence()
+        assert.deepEqual(of('getData'), [])
+        c.clearSync()
+        await within(p2, 'p2')
+    })
+
+    it('Q9d 輪詢於強制延遲時重設: 延遲當下結束(delayEnd之reason為reset)並清除其計時器, 隨即再輪詢者照常送出', async function() {
+        let { c, tr, polls, seen } = mk({ pollingDelayTime: 5000 })
+        let p1 = c.pollingTableTags()
+        await seen.wait((e) => e.type === 'tags')
+        polls[0].resolve(null)
+        await tr.wait((e) => e.type === 'delayStart')
+        let n1 = activeTimers()
+        c.setTableTags({ A: 'v2' })
+        assert.equal(n1 - activeTimers(), 1)
+        assert.deepEqual({ ...tr.events[1] }, { type: 'delayEnd', reason: 'reset' }) //於setTableTags呼叫期間同步發出
+        let p2 = c.pollingTableTags()
+        await within(p1, 'p1')
+        await seen.wait((e) => e.type === 'tags', 0, 2)
+        c.setTableTags({ A: 'v3' }) //第二次輪詢尚在等待回覆, 無強制延遲可結束
+        await within(p2, 'p2')
+        assert.deepEqual(tr.types(), ['delayStart', 'delayEnd'])
+    })
+
+    it('Q9e 重設後遠逾等待上限與強制延遲: 不逾時、不報錯、不再呼叫觀察回調(假時鐘)', async function() {
+        let clock = useFakeClock(0)
+        try {
+            let { c, tr, of } = mk({ refreshTimeout: 30, pollingDelayTime: 50 })
+            let p = c.pollingTableTags()
+            await clock.advance(10) //已送出, 不回覆
+            c.setTableTags({ A: 'v1' })
+            await within(p, 'p')
+            await clock.advance(1000)
+            assert.deepEqual(tr.events, [])
+            assert.deepEqual(of('error'), [])
+        }
+        finally {
+            clock.restore()
+        }
+    })
+
+    it('Q9f 於強制延遲屆滿之觀察回調內重設: delayEnd只有一則, 之後可再輪詢', async function() {
+        let c = null
+        let evs = traceRec()
+        c = new WSyncWebdataClient(w.evem(), {
+            pollingDelayTime: 1,
+            onTrace: (e) => {
+                evs.on(e)
+                if (e.type === 'delayEnd' && evs.events.length === 2) {
+                    c.setTableTags({ A: 'v1' })
+                }
+            },
+        })
+        cs.push(c)
+        c.on('refreshTags', ({ pm }) => {
+            pm.resolve(null)
+        })
+        await within(c.pollingTableTags(), 'p1')
+        assert.deepEqual(evs.events.map((e) => e.reason), [undefined, 'elapsed'])
+        await within(c.pollingTableTags(), 'p2')
+        assert.deepEqual(evs.types(), ['delayStart', 'delayEnd', 'delayStart', 'delayEnd'])
+    })
+
+    it('Q9g 無輪詢進行時重設: 不發觀察事件, 之後之輪詢照常', async function() {
+        let { c, tr, polls, seen } = mk({ pollingDelayTime: 1 })
+        c.setTableTags({ A: 'v1' })
+        assert.deepEqual(tr.events, [])
+        let p = c.pollingTableTags()
+        await seen.wait((e) => e.type === 'tags')
+        polls[0].resolve(null)
+        await within(p, 'p')
+        assert.deepEqual(tr.events.map((e) => e.reason), [undefined, 'elapsed'])
+    })
+
     it('Q6 傳入無效值之重設不作用: 進行中之請求照常提交', async function() {
         let { c, of, reqs, seen, peek } = mk()
         c.setTableTags({ A: 'v1' })
@@ -295,7 +425,18 @@ describe('WSyncWebdataClient setTableTags', function() {
             let rejected = new Set()
             let pms = []
             let poll = null
-            let count = { before: 0, after: 0 }
+            let nPoll = 0
+            let count = { before: 0, after: 0, tags: 0 }
+            let startPoll = () => {
+                let p = { nUpdate, isSent: false }
+                poll = p
+                nPoll++
+                pms.push(c.pollingTableTags().then(() => {
+                    if (poll === p) {
+                        poll = null
+                    }
+                }))
+            }
             let genTags = (isFresh) => {
                 let r = {}
                 for (let k of tables) {
@@ -335,6 +476,8 @@ describe('WSyncWebdataClient setTableTags', function() {
             c.on('refreshTags', ({ pm }) => {
                 let tags = genTags(true)
                 need(tags)
+                count.tags++
+                poll.isSent = true
                 pendTags.push({ pm, tags, nReset, at: now })
             })
             let replyTable = (isReject) => {
@@ -368,6 +511,12 @@ describe('WSyncWebdataClient setTableTags', function() {
                     model = { ...tags }
                     desired = { ...tags }
                     c.setTableTags(tags)
+                    if (poll !== null && poll.isSent) { //已送出之輪詢於重設當下結束, 可隨即再輪詢
+                        poll = null
+                        if (rand() < 0.5) {
+                            startPoll()
+                        }
+                    }
                 }
                 else if (r < 0.36) {
                     let tags = genTags(false)
@@ -379,11 +528,7 @@ describe('WSyncWebdataClient setTableTags', function() {
                 }
                 else if (r < 0.46) {
                     if (poll === null) {
-                        let p = { nUpdate }
-                        poll = p
-                        pms.push(c.pollingTableTags().then(() => {
-                            poll = null
-                        }))
+                        startPoll()
                     }
                 }
                 else if (r < 0.66) {
@@ -431,6 +576,9 @@ describe('WSyncWebdataClient setTableTags', function() {
             if (nDone !== pms.length) {
                 bad.push(`end: ${pms.length - nDone} promises not resolved`)
             }
+            if (count.tags !== nPoll) {
+                bad.push(`end: ${count.tags} refreshTags of ${nPoll} polls`)
+            }
             if (count.before !== nBatch || count.after !== nBatch) {
                 bad.push(`end: before ${count.before}, after ${count.after}, expected ${nBatch}`)
             }
@@ -460,7 +608,7 @@ describe('WSyncWebdataClient setTableTags', function() {
         return bad
     }
 
-    it('Q8 隨機交錯重設、更新、輪詢與任意次序之回覆(300組固定種子): 交付之資料皆為最後一次重設之後所要求者, 各等待皆結束', async function() {
+    it('Q8 隨機交錯重設、更新、輪詢與任意次序之回覆(300組固定種子): 交付之資料皆為最後一次重設之後所要求者, 各等待皆結束, 各次輪詢(含重設後隨即再輪詢者)皆送出', async function() {
         let fails = []
         for (let seed = 1; seed <= 300; seed++) {
             let bad = await runSeed(seed)

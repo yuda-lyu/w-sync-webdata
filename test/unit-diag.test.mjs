@@ -5,6 +5,7 @@ import w from 'wsemi'
 import WSyncWebdataClient from '../src/WSyncWebdataClient.mjs'
 import WSyncWebdataServer from '../src/WSyncWebdataServer.mjs'
 import { fence, within, baselineTimers, settleTimers } from './tools/syncKit.mjs'
+import { mkFlakyTag } from './tools/tagKit.mjs'
 
 
 //診斷輸出測試(規則見sgud/rule/rulebook.md之R12, 排程第158項): 本套件自發之error於無error監聽者時, console預設只出固定標籤與安全摘要({errType, errCode}),
@@ -180,13 +181,11 @@ let serverSites = [
     mkSite('S2', 'writeTableTags catch', 'Error', { fpTableTags: fpSecretDir }, (s) => {
         s.writeTableTags()
     }, 'EISDIR'),
-    mkSite('S3', 'writeTableTags catch', 'Error', { fpTableTags: `${fdTmp}/s3.json` }, (s) => { //時間戳不可序列化
+    mkSite('S3', 'writeTableTags catch', 'Error', { fpTableTags: `${fdTmp}/s3.json` }, (s) => { //時間戳於寫檔時才拋錯(存入前之判定可序列化)
         s.initTableTags({
-            A: {
-                toJSON: () => {
-                    throw new Error(`serialize failed for ${SENT}`)
-                },
-            },
+            A: mkFlakyTag(() => {
+                throw new Error(`serialize failed for ${SENT}`)
+            }),
         }, 'useInputOnly')
     }),
     mkSite('S4', 'invalid tableTags for initTableTags', 'string', { fpTableTags: `${fdTmp}/s4.json` }, (s) => {
@@ -202,6 +201,18 @@ let serverSites = [
         s.updateTableTag('A')
         s.clearSync()
     }, 'ENOENT'),
+    mkSite('S8', 'invalid timeTag for updateTableTag', 'Error', { //genTag之回傳值讀取即拋錯
+        fpTableTags: `${fdTmp}/s8.json`,
+        genTag: () => {
+            return {
+                get a() {
+                    throw new Error(`getter failed for ${SENT}`)
+                },
+            }
+        },
+    }, (s) => {
+        s.updateTableTag('A')
+    }),
 ]
 
 
@@ -355,13 +366,12 @@ describe('diag(本套件自發之error於無error監聽者時之console輸出)',
 
     //R04b 序列化失敗(wsemi之o2j回傳固定詞彙, 原因只經其診斷出口交出; 規則見rulebook R13): 事件之err.message為固定詞彙, 原因接於err.cause, console不由o2j另寫
     //  writeTableTagsCore之錯誤由兩個站點轉發為error事件: writeTableTags(eeEmit, E3)與clearSync落檔(eeEmitNow, E3b)
-    let mkBoomTags = () => {
+    //  存入前即判定可否序列化(R19), 故以第2次起才拋錯之時間戳觸發寫檔時之失敗
+    let mkBoomTags = (at) => {
         return {
-            A: {
-                toJSON: () => {
-                    throw new Error(`serialize failed for ${SENT}`)
-                },
-            },
+            A: mkFlakyTag(() => {
+                throw new Error(`serialize failed for ${SENT}`)
+            }, { at }),
         }
     }
     let assertSerializeErr = (err) => {
@@ -381,7 +391,7 @@ describe('diag(本套件自發之error於無error監聽者時之console輸出)',
             s.on('error', (msg) => {
                 got.push(msg)
             })
-            s.initTableTags(mkBoomTags(), 'useInputOnly')
+            s.initTableTags(mkBoomTags([2]), 'useInputOnly')
             await within(fence(), 'E3')
             assert.strict.equal(got.length, 1) //o2j之診斷出口只用於取回原因, 事件仍為一則
             assert.strict.equal(got[0].msg, 'writeTableTags catch')
@@ -410,7 +420,7 @@ describe('diag(本套件自發之error於無error監聽者時之console輸出)',
                 s.on('error', (msg) => {
                     got.push(msg)
                 })
-                s.initTableTags({ A: { toJSON: throwIt } }, 'useInputOnly')
+                s.initTableTags({ A: mkFlakyTag(throwIt) }, 'useInputOnly')
                 await within(fence(), `E3c-${i}`)
                 assert.strict.equal(got.length, 1, `case ${i}: ${dump(got)}`)
                 let err = got[0].err
@@ -440,8 +450,8 @@ describe('diag(本套件自發之error於無error監聽者時之console輸出)',
             s.on('error', (msg) => {
                 got.push(msg)
             })
-            s.initTableTags(mkBoomTags(), 'useInputOnly') //其排程之error於釋放時取消
-            s.updateTableTag('B') //使有待落檔之時間戳, clearSync才會落檔
+            s.initTableTags(mkBoomTags([2, 3]), 'useInputOnly') //其排程之error於釋放時取消
+            s.updateTableTag('B') //有待落檔之時間戳
             s.clearSync()
             assert.strict.equal(got.length, 1, dump(got)) //eeEmitNow同步通報
             assert.strict.equal(got[0].msg, 'writeTableTags catch')

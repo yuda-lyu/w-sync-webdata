@@ -4,6 +4,7 @@ import w from 'wsemi'
 import WSyncWebdataServer from '../src/WSyncWebdataServer.mjs'
 import { traceRec, useFakeClock } from './tools/timeKit.mjs'
 import { fence, activeTimers, baselineTimers, settleTimers } from './tools/syncKit.mjs'
+import { mkFlakyTag } from './tools/tagKit.mjs'
 
 
 //fdTmp, 測試暫存資料夾(已列gitignore), 測完刪除; 各伺服端實體一律指定fpTableTags, 不寫預設之./tableTags.json
@@ -250,26 +251,32 @@ describe('WSyncWebdataServer', function() {
         }, /gen fail/)
     })
 
-    it('S19 時間戳無法序列化時不寫檔(既有檔案不被截空)並發error', async function() {
+    it('S19 寫檔時時間戳無法序列化則不寫檔(既有檔案不被截空)並發error', async function() {
         let n = 0
+        let boom = new Error('boom')
         let { s, of, read, waitEv } = mkServer({
             genTag: () => {
                 n++
-                return n === 1 ? 'a0' : BigInt(n)
+                if (n === 1) {
+                    return 'a0'
+                }
+                return mkFlakyTag(() => {
+                    throw boom
+                })
             },
         })
         s.initTableTags({ A: 'x' }, 'useInputOnly')
         s.updateTableTag('A') //a0, 可序列化
         await waitEv('changeTableTags', 1)
         assert.strict.deepEqual(read(), { A: 'a0' })
-        s.updateTableTag('A') //BigInt, 不可序列化
+        s.updateTableTag('A') //存入時可序列化, 寫檔時才拋錯
         await waitEv('changeTableTags', 2) //寫檔失敗之error先於同一次flush之changeTableTags排程, 故此時error已派發
         assert.strict.deepEqual(read(), { A: 'a0' })
         let errs = of('error')
         assert.strict.equal(errs.length, 1)
         assert.strict.equal(errs[0].msg, 'writeTableTags catch')
         assert.ok(String(errs[0].err).includes('can not serialize tableTags'))
-        assert.ok(errs[0].err.cause instanceof Error) //原生之序列化錯誤(BigInt)由o2j之診斷出口取回, 接於cause(R13)
+        assert.strict.equal(errs[0].err.cause.message, 'boom') //原生之序列化錯誤由o2j之診斷出口取回, 接於cause(R13)
     })
 
     it('S20 initTableTags(useInputOnly除外)與setTableTags之undefined、null視同{}, 非物件發error且不作用; updateTableTag之表名非有效字串時發error且不作用', async function() {
@@ -471,15 +478,13 @@ describe('WSyncWebdataServer', function() {
     })
 
     it('S15 clearSync落檔失敗時於函數內同步發一則error', function() {
-        let n = 0
         let { s, of } = mkServer({
-            genTag: () => {
-                n++
-                return BigInt(n)
-            },
+            genTag: () => mkFlakyTag(() => {
+                throw new Error('boom')
+            }),
         })
         s.initTableTags({ A: 'a0' }, 'useInputOnly')
-        s.updateTableTag('A') //待寫, 且不可序列化
+        s.updateTableTag('A') //待寫, 且寫檔時不可序列化
         s.clearSync()
         let errs = of('error')
         assert.strict.equal(errs.length, 1)

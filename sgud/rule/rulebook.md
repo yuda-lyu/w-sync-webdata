@@ -17,7 +17,9 @@
 | 回覆結局 | resolve、reject、監聽器回覆前同步拋錯、回覆後同步拋錯、無監聽器、永不結算、async 監聽器 | — |
 | 並發 | 同表不同 tag 重疊、同表同 tag 持續重送、同一時刻多則推播、目標回到已提交 tag、輪詢與推播交錯 | — |
 | 事件物件 | eventemitter3(evem)、Node EventEmitter、方法在原型上之類別實例、只有 emit／on／off 之一般物件(無 listenerCount)、前端以 removeListener 代 off;不合者:缺方法之有效物件、未給、`{}`、非物件 | R16 |
-| 重設(前端 setTableTags)之時機 | 無進行中、請求未派發、已派發未回覆、已提交而 getData 未派發、輪詢未派發、輪詢等待中 | R15 |
+| 重設(前端 setTableTags)之時機 | 無進行中、請求未派發、已派發未回覆、已提交而 getData 未派發、輪詢未派發、輪詢等待回覆、輪詢等待各表、輪詢強制延遲中 | R15 |
+| 時間戳之值 | 字串、數字、`null`、布林、`Date`、物件、陣列(可以 JSON 表示者);`undefined`、函數、Symbol、BigInt、非有限數字、Promise 等(不可者);讀取即拋錯者 | R17、R19、R20 |
+| 寫檔失敗時之檔案狀態 | 不存在、初始化讀得、讀取失敗、本實體最後寫入、已由他實體改寫 | R8 |
 | 公開寫入入口 | 前端 setTableTags、updateTableTags、pollingTableTags;伺服端 initTableTags、setTableTags、updateTableTag、writeTableTags | `git grep -n --untracked "instWConver\(Client\|Server\)\.[a-zA-Z]* = " -- src` |
 | 生命週期 | 釋放前、釋放後、釋放時有待寫、已排程之派發、等待中、延遲中、先建新後停舊 | — |
 | 環境 | Node、瀏覽器 | — |
@@ -65,28 +67,28 @@
 ### R6 公開寫入入口檢核輸入
 
 - 規則:時間戳物件未給(`undefined`、`null` 相同)視同 `{}`(前端 updateTableTags 之 null 維持原酬載不迭代);**例外:伺服端 `initTableTags` 於 `useInputOnly` 而未給者發 error 且不寫檔**(該模式以傳入者完全取代檔案,要清空須明給 `{}`;2026-12-28);其他非純物件(wsemi `isobj` 為假)發 error 且不作用;伺服端 `updateTableTag` 之表名非有效字串發 error 且不作用;前端 `updateTableTags` 入口快照,判斷、請求與事件皆以快照為準.
-- 站點(`git grep -n --untracked "msg: 'invalid" -- src`):前端 setTableTags、updateTableTags(輪詢之回覆經此),伺服端 initTableTags、setTableTags、updateTableTag(已套);伺服端 writeTableTags(刻意不套:無輸入).
+- 站點(`git grep -n --untracked "msg: 'invalid" -- src`):前端 setTableTags、updateTableTags(輪詢之回覆經此),伺服端 initTableTags、setTableTags(皆先檢查是否為物件,再經 `copyTableTags` 取副本並判定各值,R17、R19)、updateTableTag(表名,及 `genTag` 之回傳值)(已套);伺服端 writeTableTags(刻意不套:無輸入).
 - 測試:B4、B5/B6、B7、K8、P2、P3、S20、S26(`useInputOnly` 未給)、S26b(其他 mode 未給)、S26c、C11(讀取內容即拋錯之物件).
 - 規則(2026-12-22 sy1001 增補,寫入目標與模式之同步拋錯):
   1. 伺服端 `opt.fpTableTags` 為寫入目標(K3 例外):`undefined`、`null` 取預設 `./tableTags.json`,**其他無效值(空字串、全空白、非字串、含 NUL)於建構時同步拋 `invalid opt.fpTableTags: …`**,不靜默改寫預設檔;訊息不含傳入之值.讀取經 R14 之 `rd.strictPath`.
-  2. 伺服端 `initTableTags` 之 `mode` 非四值之一時拋固定訊息 `invalid mode: must be one of 'useInputFirst', 'useStorageFirst', 'useInputOnly', 'useStorageOnly'`(不回顯傳入之值);`useStorageFirst` 合併至新物件 `merge({}, tableTags, readTableTags())`,**不改寫傳入之物件**(`useInputOnly` 亦複製,見 R17).
-- 站點(盤點:`git grep -n --untracked "strictPath\|invalid mode\|merge(" -- src`):`strictPath` 1 處(`WSyncWebdataServer.mjs` 之 fpTableTags,已套)、`invalid mode` 1 處、`merge(` 3 處(`useInputFirst`、`useStorageFirst`、`setTableTags`;首引數依序為讀檔所得、`{}`、內部狀態,皆非傳入之物件,已套).
-- 測試:`test/unit-serverOpt.test.mjs` P5(15 列無效值之固定訊息、檢查順序、預設路徑、有效字串原樣、getter 只讀一次)、P6(不改寫傳入物件、凍結輸入、四模式之檔案文字、無效 mode 之固定訊息且不寫檔);`test/unit-WSyncWebdataServer.test.mjs` S8(改為釘固定訊息).
+  2. 伺服端 `initTableTags` 之 `mode` 非四值之一時拋固定訊息 `invalid mode: must be one of 'useInputFirst', 'useStorageFirst', 'useInputOnly', 'useStorageOnly'`(不回顯傳入之值);檢查次序為是否為物件、`mode`、傳入者之內容,故無效 `mode` 恆拋錯;四種模式皆**不改寫傳入之物件**(R17).
+- 站點(盤點:`git grep -n --untracked "strictPath\|invalid mode\|merge(" -- src`):`strictPath` 1 處(`WSyncWebdataServer.mjs` 之 fpTableTags,已套)、`invalid mode` 2 處(`initTableTags` 之 JSDoc 與拋錯)、`merge(` 應為 0 處(合併見 R17).
+- 測試:`test/unit-serverOpt.test.mjs` P5(15 列無效值之固定訊息、檢查順序、預設路徑、有效字串原樣、getter 只讀一次)、P6(不改寫傳入物件、凍結輸入、四模式之檔案文字、無效 mode 之固定訊息且不寫檔);`test/unit-WSyncWebdataServer.test.mjs` S8(改為釘固定訊息);`test/unit-serverTags.test.mjs` G1c(檢查次序).
 
 ### R7 釋放語意(clearSync)
 
-- 規則:兩端冪等;之後寫入類函數不作用、不再派發任何事件(含已排程者).前端另移除 window 具名監聽、結束各表與輪詢之等待與延遲(不 reject 外部 pm).伺服端另 cancel debounce,有待寫者於檔案不存在或仍為本實體最後寫入之內容時同步落檔,落檔失敗以 `emitNow` 同步發一則 error.
+- 規則:兩端冪等;之後寫入類函數不作用、不再派發任何事件(含已排程者).前端另移除 window 具名監聽、結束各表與輪詢之等待與延遲(不 reject 外部 pm).伺服端另 cancel debounce,有待寫者於檔案不存在或仍為本實體所知之內容(R8 規則 4)時同步落檔,落檔失敗以 `emitNow` 同步發一則 error.
 - 單一擁有者:兩端之 `clearSync`;閘門在 `genEmit`.
-- 盤點:`git grep -n --untracked "if (isCleared\|if (isPolling || isCleared\|if (isCleared())" -- src` → 前端 setTableTags、refreshTable 結算、updateTableTags、pollingTableTags、clearSync;伺服端 writeTableTags、initTableTags、setTableTags、updateTableTag、clearSync;genEmit 之各派發點(已套).伺服端 readTableTags、getTableTags(刻意不套:讀取類照常).
+- 盤點:`git grep -n --untracked "if (isCleared\|if (polling !== null || isCleared\|if (isCleared())" -- src` → 前端 setTableTags、refreshTable 結算、updateTableTags、pollingTableTags、clearSync;伺服端 writeTableTags、initTableTags、setTableTags、updateTableTag、clearSync;genEmit 之各派發點(已套).伺服端 readTableTags、getTableTags(刻意不套:讀取類照常).
 - 呼叫使用端函數之後須重查(使用端可於其內呼叫 `clearSync`;2026-12-28):伺服端 `updateTableTag` 先取 `genTag()` 之值、重查釋放、才讀寫內部狀態與排入合併佇列.站點(盤點:`git grep -n --untracked "genTag()\|trace(\|\.emit(\|listenerCount(" -- src` 扣除註解):
 
 | 呼叫使用端函數之處 | 其後之動作 | 判定 |
 |---|---|---|
-| 伺服端 `genTag()` | 改狀態、排入佇列、`trace('queued')` | 已套(重查) |
+| 伺服端 `genTag()` | 判定、改狀態、排入佇列、`trace('queued')` | 已套(重查) |
 | 伺服端 `trace('queued')` | 無(末句) | 不需 |
 | 伺服端 `trace('flush')`(經 `debounce`) | 寫檔、派發 | 已套(`writeTableTags`、`genEmit` 各自檢查;S25) |
 | 前端 `trace('timeout')`(表、輪詢) | 派發 error、結束等待 | 已套(`genEmit` 檢查;結束等待可重複呼叫) |
-| 前端 `trace('delayStart')`、`trace('delayEnd')` | 結束延遲 | 不需(只 resolve 內部通道) |
+| 前端 `trace('delayStart')`、`trace('delayEnd')` | 結束延遲 | 不需(只 resolve 內部通道;`delayEnd` 於 `polling` 已清除或 `isDelaying` 已為否之後才呼叫,於其內重設、釋放或再輪詢皆不重複通知;Q9f) |
 | `genEmit` 之 `listenerCount`、`emit` | 派發、reject 該 pm | 已套(派發前檢查;釋放後 pm 之結算不提交) |
 
 - 刻意不處理:輸入物件之存取器或 `toJSON` 內呼叫 `clearSync`(時間戳物件為純資料).
@@ -95,20 +97,30 @@
 ### R8 伺服端落檔
 
 - 規則:
-  1. 先以 `o2j(…, false, { returnWithStateAndMsg: true, funLog })` 序列化,失敗不寫檔、不清待寫旗標、發 error(其 `err.message` 為固定詞彙、原因接於 `err.cause`,見 R13);寫入成功才記錄最後寫入內容並清待寫旗標(`isDirty` 只由 `updateTableTag` 置位).
-  2. **寫檔一律經 wsemi `fsWriteTextAtomic`(同夾暫存檔＋改名取代,2026-12-22 sy1001)**,不得就地 `fs.writeFileSync`:寫到一半中斷時舊檔位元組不變、不留半截檔、不留暫存殘檔.選項 `createParent: false`(上層資料夾不存在時失敗,不自動建立,與就地寫入相同)、`retries: 1`(Windows 目標被他行程開著時改名 `EPERM`,至多重試 1 次,**單次呼叫阻塞上限約 100ms**,實測 64~98ms〔`retries: 1` 名目 50ms〕,改名恰 2 次);檢查回傳之 `error`(不靠拋錯),失敗時回傳錯誤、**`lastWritten` 與 `isDirty` 維持**,由下次更新或 `clearSync` 重試.序列化後之內容與先前逐字相同(時間戳檔格式不變).
+  1. 先以 `o2j(…, false, { returnWithStateAndMsg: true, funLog })` 序列化,失敗不寫檔、不清待寫旗標、發 error(其 `err.message` 為固定詞彙、原因接於 `err.cause`,見 R13);**寫檔之前先置待寫旗標 `isDirty`,寫入成功才清除**(2026-12-30 sw1874):不論由 `updateTableTag`、`initTableTags`、`setTableTags` 或 `writeTableTags` 起之寫檔,失敗者皆由下次更新或 `clearSync` 重試;重試仍失敗者再發一則 error.
+  2. **寫檔一律經 wsemi `fsWriteTextAtomic`(同夾暫存檔＋改名取代,2026-12-22 sy1001)**,不得就地 `fs.writeFileSync`:寫到一半中斷時舊檔位元組不變、不留半截檔、不留暫存殘檔.選項 `createParent: false`(上層資料夾不存在時失敗,不自動建立,與就地寫入相同)、`retries: 1`(Windows 目標被他行程開著時改名 `EPERM`,至多重試 1 次,**單次呼叫阻塞上限約 100ms**,實測 64~98ms〔`retries: 1` 名目 50ms〕,改名恰 2 次);檢查回傳之 `error`(不靠拋錯),失敗時回傳錯誤、`isDirty` 維持,由下次更新或 `clearSync` 重試.序列化後之內容與先前逐字相同(時間戳檔格式不變).
   3. 寫入失敗之 `err.message` 為固定詞彙 `can not write tableTags: <wsemi 之原因詞>`(如 `operation failed (code EPERM)`),不含原生訊息與路徑;原生錯誤(含路徑)經 wsemi 之 `funLog` 取回、接為 `err.cause`(同 R13 規則 2),`err.code` 複製於其上(wsemi 前置檢查失敗只回說明字串而無 errno,以 `ERRNO_BY_PRECHECK` 對應 `ENOENT`〔上層資料夾不存在〕、`EISDIR`〔目標非一般檔〕,與 wsemi 訊息用語相耦合,升版時重驗).
-  4. `clearSync` 落檔之條件不變:有待寫者,於檔案不存在或仍為本實體最後寫入之內容時才寫(R7).
+  4. **`clearSync` 落檔之條件(2026-12-30 sw1874)**:有待寫者,於檔案不存在,或其內容(原文逐字)仍等於本實體所知之內容 `known` 時才寫;其餘(他實體已改寫、讀取失敗而無法判斷)不覆寫.`known` 之來源:
+
+     | 情形 | `known` |
+     |---|---|
+     | 初始化時讀得(含內容無效者) | 所讀之原文 |
+     | 初始化時檔案不存在 | `null`:其後出現之檔案為他實體所建,不覆寫 |
+     | 初始化時讀取失敗,或從未讀寫過(`useInputOnly`、未初始化) | `undefined`(不知):寫檔失敗時改以失敗當時之檔案內容為準;該次亦讀不到者維持不知,不覆寫 |
+     | 再次初始化 | 有讀檔之模式以該次讀取之結果取代;`useInputOnly` 不讀檔,維持原值 |
+     | 寫入成功 | 所寫之內容 |
+
+     已知者不因寫檔失敗而更新(否則他實體於其間改寫之內容會被當成本實體所知);公開之 `readTableTags` 不更新 `known`(使用端可於他實體接手後呼叫).
   5. **讀取(2026-12-22 sy1001)**:`readTableTags` 之結局表——檔案不存在 → `{}`、不發事件;存在但讀取失敗、非有效 JSON(含半截檔、BOM 開頭、全空白、空檔)或非純物件(`null`、陣列、字串、數字、布林)→ **恰發一則 `error`**(`msg: 'readTableTags catch'`,`err.message` 為固定詞彙 `can not read tableTags: file is not readable | file is not valid JSON | file is not a JSON object`,不含路徑與內容,原因接 `err.cause`)並回傳 `{}`;`{}` 為有效 → 不發事件.發事件後**不停止**:`initTableTags` 繼續並以新內容寫檔.
   6. **取捨(主控裁示,已記錄)**:損壞之時間戳檔被讀成 `{}` 後,`initTableTags`(`useInputFirst`、`useStorageFirst`、`useStorageOnly`)照常寫入新內容而覆蓋原檔——損壞檔不留備份、檔內原有時間戳(若尚有可救者)遺失;換得前端能以重建後之時間戳繼續同步,而錯誤不再靜默(一則 `error` 事件).`useInputOnly` 不讀檔,故無此事件.
-- 單一擁有者:`writeTableTagsCore`(寫)、`readTableTags`(讀).
-- 盤點:`git grep -n --untracked "writeFileSync\|fsWriteTextAtomic\|readFileSync" -- src` → `writeFileSync` 應為 0 處,`fsWriteTextAtomic` 1 處(`writeTableTagsCore`),`readFileSync` 1 處(`readTableTags`).
-- 測試:S6、S15、S19;序列化失敗之訊息與原因見 R13(E3、E3b、D-S3、F-S3);`test/unit-serverFile.test.mjs`——P3 狀態表(13 狀態×4 模式 = 52 格,每格斷言結果與事件數;`useInputOnly` 列斷言不讀檔)、事件內容(固定訊息、cause 型別、errno)、預設輸出;P4 注入(改名 `EPERM`:舊檔位元組不變、無暫存殘檔、一則事件、改名恰 2 次、待寫旗標維持而 `clearSync` 補寫成功;寫到一半 `ENOSPC`;上層資料夾不存在;目標為資料夾 `EISDIR`;序列化失敗不改名;他實體已接手時 `clearSync` 不覆蓋;阻塞上限 sanity);`test/unit-diag.test.mjs` E2(釘固定訊息與 `err.code`).
+- 單一擁有者:`writeTableTagsCore`(寫,`isDirty` 之置位與清除、`known` 之更新)、`readTableTagsCore`(讀並回傳原文)、`readFile` 與 `peekFile`(取原文;後者讀取失敗為 `undefined` 而不發事件).
+- 盤點:`git grep -n --untracked "writeFileSync\|fsWriteTextAtomic(\|readFileSync" -- src` → `writeFileSync` 應為 0 處,`fsWriteTextAtomic(` 1 處(`writeTableTagsCore`),`readFileSync` 1 處(`readFile`);`git grep -n --untracked "isDirty =\|known = " -- src/WSyncWebdataServer.mjs` → `isDirty` 4 處(宣告、`writeTableTagsCore` 之置位與清除、`updateTableTag`),`known` 3 處(寫檔失敗而不知者、寫入成功、`initTableTags` 讀檔).
+- 測試:S6、S15、S19;序列化失敗之訊息與原因見 R13(E3、E3b、D-S3、F-S3);`test/unit-serverFile.test.mjs`——P3 狀態表(13 狀態×4 模式 = 52 格,每格斷言結果與事件數;`useInputOnly` 列斷言不讀檔)、事件內容(固定訊息、cause 型別、errno)、預設輸出;P4 注入(改名 `EPERM`:舊檔位元組不變、無暫存殘檔、一則事件、改名恰 2 次、待寫旗標維持而 `clearSync` 補寫成功;寫到一半 `ENOSPC`;上層資料夾不存在;目標為資料夾 `EISDIR`;序列化失敗不改名;他實體已接手時 `clearSync` 不覆蓋;阻塞上限 sanity);`test/unit-diag.test.mjs` E2(釘固定訊息與 `err.code`);`test/unit-serverTags.test.mjs` W1~W1c(各入口之重試)、W2~W2m(規則 4 之各情形,四種模式).
 
 ### R9 輪詢
 
-- 規則:`isPolling` 於 finally 復原;進行中重入直接返回;等待期間若已有 updateTableTags 套用新時間戳、或 `refreshTags` 派發後已由 setTableTags 重設(R15),則捨棄本次回覆;強制延遲用可取消之計時器;回覆假值略過.
-- 測試:P1/P4、P2、P3、P9、P11、P12、T2.
+- 規則(2026-12-30 sw1874 改寫):進行中之輪詢記於 `polling`(一次一個,無則 `null`),其內含是否已送出、目前階段之計時器(等待上限或強制延遲)與內部完成通道.進行中重入直接返回;各等待之後以 `polling !== me` 判斷本次是否已被結束,已結束者直接返回;finally 只清除自己(`polling === me`),不得清除其後新起之輪詢.提前結束一律經 `endPolling(reason)`(`setTableTags` 為 `'reset'`、`clearSync` 為 `'cleared'`).等待期間若已有 updateTableTags 套用新時間戳,捨棄本次回覆;回覆假值略過.
+- 測試:P1/P4、P2、P3、P9、P11、P12、T2、Q9~Q9g.
 
 ### R10 可選等待上限 refreshTimeout
 
@@ -138,7 +150,7 @@
 | 前端 | `timeout` | `target:'table'`、`tableName`、`timeTag`、`ms`、`reported` | `refreshTimeout` 計時器到期;`reported` 為是否因此發 error |
 | 前端 | `timeout` | `target:'tags'`、`ms` | `refreshTags` 等待上限到期 |
 | 前端 | `delayStart` | `ms` | 輪詢強制延遲開始 |
-| 前端 | `delayEnd` | `reason:'elapsed'|'cleared'` | 強制延遲結束;`cleared` 於 `clearSync` 呼叫期間同步發出 |
+| 前端 | `delayEnd` | `reason:'elapsed'|'reset'|'cleared'` | 強制延遲結束;`reset`、`cleared` 分別於 `setTableTags`、`clearSync` 呼叫期間同步發出 |
 
 - 站點全集(`git grep -n --untracked "setTimeout\|setInterval\|debounce(" -- src`):伺服端 `debounce`(已套);前端 `refreshTable` 計時器、`pollingTableTags` 逾時計時器與強制延遲計時器(已套);`genEmit` 之 `evEmitDelay`(刻意不套,見規則 4).
 - 測試:`test/unit-WSyncWebdataServer.test.mjs`(S1/S1b/S1c 及 S4~S22 事件同步、S16b、S23/S23b/S23c/S23d/S24/S25〔`clearSync` 取消 `debounce`,2026-10-30〕、`opt.onTrace` P3/P4 六案)、`test/unit-WSyncWebdataClient.test.mjs`(C 類案改事件同步、T1/T1b/T1c/T2b/T2c/D1/C16/P12/K7/K7b/K7c、`opt.onTrace` P3/P4 六案)、`test/syncdata.test.mjs`(假時鐘)、`test/unit-timeKit.test.mjs`(K1~K3,假時鐘工具之回歸);變異執行器與清單在工作目錄 `tmp/tm-syncwebdata/mutate.mjs`(單項與成對變異,結果與意義見 `sgud/state/state.md`).變異之成對項(P01~P04)用以以實驗證明「單獨存活者為兩道防線重疊之等價」:單獨移除任一道皆存活,成對移除即被既有案擊殺.
@@ -199,8 +211,8 @@
   3. 非一般物件之 `opt`:前端各鍵皆視同未給(含 `onTrace`);伺服端一般鍵同,但嚴格鍵 `fpTableTags` 拋 `invalid opt: must be a readable object`(wsemi 之行為,`opt` 為 `null`/`undefined` 視為未給).
   4. 只有 `opt.debug === true` 時,無效值才經 wsemi 之診斷出口輸出警告(`opt.funLog` 給了交給它,否則 `console.warn`);預設不輸出.**此警告來自 wsemi 之 `getOptReader`,不經本套件之 `diag`**,故與 R12 之「`src` 不直接呼叫 `console`」不衝突.警告交給 `opt.funLog` 之形狀為 `(msg, { fn, reason, key })` 兩個引數,與診斷之 `(label, { errType[, errCode] }, detail)` 不同;屬共用函數之既定形狀,本套件不改寫,只於 JSDoc 與 README 寫明以第二引數有無 `reason` 分辨(2026-12-28).
   5. 前端不得拉入 Node 內建模組(此檔經 vite 打包給瀏覽器):`getOptReader`、`genPm` 皆為純 wsemi 模組,`git grep -n --untracked "from 'fs'\|from 'path'\|node:" -- src/WSyncWebdataClient.mjs` 應為 0 處.
-  6. 前端「內部完成通道」(只 resolve 不 reject 之等待物)一律 `genPm()`(`wait: genPm()`、`entry.wait.resolve()`、輪詢之等待物 `w = genPm()`),**不再自寫 `genWait`**.
-- 站點(盤點):①`git grep -n --untracked "getOptReader(" -- src` → 2 處(兩端各 1);②`git grep -n --untracked "get(opt" -- src` → 應為 0 處(伺服端 `get` 仍用於 `get(r, 'state')`、`get(errNative, 'code')`,與 `opt` 無關);③`git grep -n --untracked "genWait\|ispint\|cint" -- src` → 應為 0 處;④`git grep -n --untracked "genPm(" -- src` → 前端 4 處(`wait`、`refreshTable` 之 `pm`、`pollingTableTags` 之 `pm` 與 `w`;2026-12-22 實跑為 `WSyncWebdataClient.mjs` 330、370、596、599 行,import 不計).
+  6. 前端「內部完成通道」(只 resolve 不 reject 之等待物)一律 `genPm()`(`wait: genPm()`、`entry.wait.resolve()`、輪詢之 `me.wait`),**不再自寫 `genWait`**.
+- 站點(盤點):①`git grep -n --untracked "getOptReader(" -- src` → 2 處(兩端各 1);②`git grep -n --untracked "get(opt" -- src` → 應為 0 處(伺服端 `get` 仍用於 `get(r, 'state')`、`get(errNative, 'code')`,與 `opt` 無關);③`git grep -n --untracked "genWait\|ispint\|cint" -- src` → 應為 0 處;④`git grep -n --untracked "genPm(" -- src` → 前端 5 處(`refreshTable` 之 `wait` 與 `pm`、`pollingTableTags` 之 `me.wait` 兩階段各一與 `pm`,import 不計).
 - 測試:`test/unit-clientOpt.test.mjs`(案號 R1~R4、W1、W2 為該檔內之案號,非本帳本之規則號:R1 繼承屬性不讀、R2 各鍵含存取器只讀一次、R3 非一般物件視為未給、R4 `autoPollingTableTagsForActive`、W1 原始碼不含 `genWait` 且 import `genPm`、W2 釋放時結束等待且無 `unhandledRejection`;S1 鍵快照:`logDetail` 之 getter 內改寫 `refreshTimeout` 不影響已預取之值;D1 `opt.debug === true` 時有效邊界值無警告、無效值之警告逐則釘住含標籤 `[w-sync-webdata WSyncWebdataClient]`)、`test/unit-serverOpt.test.mjs`(getter 讀一次、非一般物件拋 `invalid opt: must be a readable object`、`genTag` 釘住行為與預設標籤形狀〔`時間|6 碼 id`〕;S1 `fpTableTags` 鍵快照;D1 debug 警告含標籤 `[w-sync-webdata WSyncWebdataServer]`).
 
 ### R15 前端 setTableTags 使先前之請求與輪詢全部失效(2026-12-28,sy1769)
@@ -210,9 +222,10 @@
   2. 等待者於重設當下照常結束:`updateTableTags` 之 promise 仍 resolve,`afterUpdateTableTags` 照發,等待上限之計時器一併清除.
   3. 重設後才提出之請求、重設後才派發之 `refreshTags`(含重設前已呼叫 `pollingTableTags` 而尚未派發者)照常採用.
   4. 內部時間戳恆為最後一次重設之值,或其後所提出之請求所提交者.
-- 單一擁有者:`src/WSyncWebdataClient.mjs` 之 `setTableTags`(`seqReset` 記重設時之請求序號、`epochReset` 記重設次數、`endWaits` 結束等待);`getData` 之派發當下判斷為 `genEmit` 之 `emitWhen`,監聽器拋錯之通報不受其限制.
-- 盤點:`git grep -n --untracked "seqReset\|epochReset\|endWaits\|eeEmitWhen(" -- src` → 宣告、`setTableTags` 之更新、`refreshTable` 之提交判斷與 `getData` 派發判斷、`pollingTableTags` 之採用判斷、`clearSync` 之 `endWaits`.
-- 測試:`test/unit-resetTags.test.mjs` 之 Q1~Q6 各案;Q8 以 300 個固定種子隨機交錯重設、更新、輪詢與任意次序之回覆,驗規則 4.
+  5. 已送出之輪詢於重設當下即結束,不論其處於等待回覆、等待各表或強制延遲(2026-12-30 sw1874):其計時器一併清除,其後之回覆、失敗與逾時皆不作用亦不報錯,隨即再呼叫 `pollingTableTags` 者真的送出.修前只捨棄回覆,於舊輪詢結束並滿 `pollingDelayTime` 之前,再呼叫者皆直接返回.尚未送出者不結束(規則 3).
+- 單一擁有者:`src/WSyncWebdataClient.mjs` 之 `setTableTags`(`seqReset` 記重設時之請求序號、`endWaits` 結束各表之等待、`endPolling` 結束輪詢);`getData` 之派發當下判斷為 `genEmit` 之 `emitWhen`,監聽器拋錯之通報不受其限制.
+- 盤點:`git grep -n --untracked "seqReset\|endPolling\|polling !== me\|endWaits\|eeEmitWhen(" -- src` → 宣告、`setTableTags` 之更新、`refreshTable` 之提交判斷與 `getData` 派發判斷、`pollingTableTags` 於兩處等待後之判斷、`clearSync` 之 `endWaits` 與 `endPolling`.
+- 測試:`test/unit-resetTags.test.mjs` 之 Q1~Q6 各案、Q9~Q9g(規則 5 之各階段、同一時刻再輪詢、假時鐘下不逾時);Q8 以 300 個固定種子隨機交錯重設(含隨即再輪詢)、更新、輪詢與任意次序之回覆,驗規則 4,並驗各次輪詢皆送出.
 
 ### R16 事件物件以三個函數判定(2026-12-28,sy1769;排程第 1502 項)
 
@@ -223,28 +236,54 @@
 
 ### R17 內部狀態與外部物件互不共用(2026-12-28,sy1769)
 
-- 規則:使用端傳入之時間戳物件複製後才作為內部狀態,交出者(回傳值、事件內容)一律為副本;複製時讀取內容即拋錯者發 error 且不作用.
+- 規則:使用端傳入之時間戳物件與 `genTag` 之回傳值複製後才作為內部狀態,交出者(回傳值、事件與觀察事件之內容)一律為副本;複製一律用 wsemi `cloneData`.先取得完整之副本才更新狀態,複製時讀取內容即拋錯者發 error 且不作用(狀態與檔案皆不變,無部分更新).
+- 伺服端之合併以表名為單位(2026-12-30 sw1874):以物件展開將優先者置後(`{ ...storage, ...input }` 等),同一表取優先者之整個時間戳,不得逐欄深合併(修前以 lodash `merge` 合併,物件時間戳會留下舊欄位);只取傳入物件之自有屬性.
 - 站點(盤點:`git grep -n --untracked "nowTableTags" -- src` 扣除註解):
 
 | 站點 | 作法 |
 |---|---|
-| 前端 `setTableTags` | `cloneDeep` |
-| 前端 `updateTableTags` 之事件內容、入口快照 | `cloneDeep` |
-| 伺服端 `initTableTags` 之 `useInputOnly` | `cloneDeep` |
-| 伺服端 `initTableTags` 之其他 mode、`setTableTags` | `merge` 至讀檔所得、新建或內部之物件 |
-| 伺服端 `getTableTags`、`changeTableTags` 事件 | `cloneDeep` |
+| 前端 `setTableTags` | `cloneData` |
+| 前端 `updateTableTags` 之事件內容、入口快照 | `cloneData` |
+| 前端 `refreshTable` 交出之時間戳(`refreshTable`、`getData`、`error` 事件與 `onTrace` 之 `timeout`) | `info()`,每次呼叫各取 `cloneData` |
+| 伺服端 `initTableTags` 之各 mode、`setTableTags` | `copyTableTags`(`cloneData` 後判定各值,R19),再以物件展開合併;`useStorageOnly` 不使用亦不讀取傳入者 |
+| 伺服端 `updateTableTag` 之 `genTag` 回傳值 | `cloneData` |
+| 伺服端 `getTableTags`、`changeTableTags` 事件 | `cloneData` |
 
 - 下游依賴之查核:直接依賴者(w-serv-webdata)只讀取交出之物件並另建新物件,不改動亦不比對參照.
-- 測試:Q7、Q7b、Q7c(前端)、S27(伺服端交出者)、`test/unit-serverOpt.test.mjs` P6(四種 mode 皆不改寫、不共用傳入之物件).
+- 測試:Q7、Q7b、Q7c(前端)、S27(伺服端交出者)、`test/unit-serverOpt.test.mjs` P6(四種 mode 皆不改寫、不共用傳入之物件)、`test/unit-serverTags.test.mjs` G1~G2(讀取即拋錯)、M1~M5(整值取代、副本、自有屬性)、`test/unit-clientTags.test.mjs` X1~X6(前端交出者).
 
 ### R18 時間戳物件以 Object.entries 走訪(2026-12-28,sy1769)
 
 - 規則:表名為任意字串,走訪時間戳物件一律用 `Object.entries` 或 `Object.keys`,不用 lodash 之 `each`、`map`、`size` 等會把帶 `length` 之物件當成類陣列者.
-- 站點(盤點:`git grep -nE --untracked "lodash-es/|\beach\(" -- src`):lodash 只有 `cloneDeep`(兩端)、`get`、`merge`(伺服端),`each(` 0 處;`merge`、`cloneDeep` 對含 `length` 鍵之一般物件正確(P6 之 `length` 案).
+- 站點(盤點:`git grep -nE --untracked "lodash-es/|\beach\(" -- src`):lodash 只有 `isEqual`(前端)與 `get`(伺服端),`each(` 只出現於註解;`cloneData` 與物件展開對含 `length` 鍵之一般物件正確(P6 之 `length` 案).
 - 測試:`test/unit-WSyncWebdataClient.test.mjs` B8;`test/unit-serverOpt.test.mjs` P6 之 `length` 案.
+
+### R19 伺服端之時間戳須可以 JSON 表示(2026-12-30,sw1874)
+
+- 規則:時間戳會寫入檔案並推播至前端,經 JSON 後會改變或消失者(`undefined`、函數、Symbol、BigInt、非有限數字、無效之 `Date`、Promise、Map、Set、RegExp、Error、型別陣列、循環參照,以及內含此類值之陣列與物件)不得存入:發 `error` 事件,狀態與檔案不變.有 `toJSON` 者(例如有效之 `Date`)以其結果判定;內部標籤為 `[object Object]` 之類別實例照收.`-0` 照收(經 JSON 為 `0`,與之相等,R20).
+- 單一擁有者:`src/WSyncWebdataServer.mjs` 之 `isJsonValue`(以 `JSON.stringify` 之轉換函數逐值判定,不自寫走訪).
+- 站點(盤點:`git grep -n --untracked "isJsonValue(\|copyTableTags(" -- src`):
+
+| 入口 | 不合時 |
+|---|---|
+| `updateTableTag`(`genTag` 之回傳值) | `msg: 'invalid timeTag for updateTableTag'`,帶 `tableName`;該表維持原時間戳,不排入合併佇列(不寫檔、不推播) |
+| `setTableTags`、`initTableTags`(`useStorageOnly` 除外,不使用傳入者),皆經 `copyTableTags` | `msg: 'invalid tableTags for <函數名>'`;整次不作用,同批之有效者亦不套用 |
+
+- 刻意不套:讀檔所得(已由 JSON 而來);前端(時間戳由後端經 JSON 送達,且不寫檔).
+- 判定於存入前;`toJSON` 於其後之寫檔時才拋錯者,仍由 R8 規則 1、R13 處理(測試以 `test/tools/tagKit.mjs` 之 `mkFlakyTag` 造出).
+- 測試:`test/unit-serverTags.test.mjs` J1(可者 15 種 × 三個入口)、J2、J3(不可者 24 種 × 各入口)、J2b、J2c;`test/unit-diag.test.mjs` 站點 S8.
+
+### R20 前端之時間戳以值比較(2026-12-30,sw1874)
+
+- 規則:前端判斷兩時間戳是否相同一律用 lodash `isEqual`:內容相同之物件、陣列、`Date`,以及 `NaN` 與 `NaN` 為相等;型別不同者(`1` 與 `'1'`)不相等.不得用 `===`、`!==`:時間戳每次收到皆為新物件,以參照比較者永遠視為已變更,每次推播或輪詢皆重取.
+- 站點(盤點:`git grep -n --untracked "isEqual(" -- src` 應為 5 處;`git grep -nE --untracked "(nowTableTags\[k\]|vv|e\.v) *(===|!==)" -- src` 應為 0 處):`refreshTable` 之逾時通報與失敗通報(該時間戳是否已提交)、`updateTableTags` 之 `needToRefresh`、是否取資料、進行中之請求是否為同一目標.
+- 測試:`test/unit-clientTags.test.mjs` V1(相等 8 種)、V2(不相等 12 種)、V3~V7(各站點).
 
 ## 2. 已知限制(刻意,已寫入 JSDoc)
 
+- 持續以小於 200ms 之間隔呼叫 `updateTableTag` 時,wsemi `debounce` 之內部佇列隨呼叫次數成長,至合併窗口屆滿才釋放(每筆約 84 位元組,10 萬筆約 8 MB;2026-12-30 量測).本套件不處理,已於 `sgud/feedback/feedback.md` #8 提請 wsemi 只保留最後一筆.
+- 同一時刻對同表大量呼叫前端 `updateTableTags` 時,每次呼叫皆排程其事件而只派發最新之請求(5,000 次共約 124ms,派發 1 次;2026-12-30 量測).每次呼叫皆須發出其 `beforeUpdateTableTags` 等事件,故不合併.
+- 伺服端 `updateTableTag` 未初始化即使用而時間戳檔已存在者,於首次寫檔前釋放時不覆寫該檔(內容非本實體所知,R8 規則 4).
 - 預設 refreshTimeout=0 時,監聽器永不回覆之表要等到同表下一次請求才結束舊批次之等待.真實觸發點為 w-serv-webdata 前端之提前 return(已轉告).
 - 監聽器須為同步函數;async 監聽器之 rejection 不在攔截範圍.
 - 同一事件之前一監聽器同步拋錯時,後續監聽器不被呼叫(eventemitter3 語意).
@@ -302,7 +341,15 @@
 - 不變:有效輸入且無進行中重設時之事件序列、觀察事件、時刻與檔案內容(以固定種子之隨機情境新舊對拍 0 處不同).
 - 測試連動:C11 與 `unit-diag` C4(原以傳入物件之 setter 或存取器觸發內部寫入失敗,複製後改以原型上之唯讀存取器)、K8、S20、N3、P6、T1c、T2b、`unit-clientOpt` P1 之 `'30'` 案(等待上限起點晚 1ms).
 
+### 2026-12-30(時間戳之值、寫檔失敗之重試、輪詢於重設時結束,sw1874;晚於 1.1.80 之版本起生效)
+
+- 變更(對外可見,已寫 README〈Breaking changes〉):①伺服端合併以表名為單位取代整個時間戳,只取自有屬性(R17);②伺服端存入之時間戳(含 `genTag` 之回傳值)為副本(R17);③不可以 JSON 表示之時間戳發 error 且不作用(R19);④讀取即拋錯之物件於 `setTableTags` 與 `initTableTags` 之各合併模式改發 error 而不拋錯,無部分更新(R17);⑤任一入口之寫檔失敗皆由下次更新或 `clearSync` 重試,並以初始化所讀之內容判斷檔案是否已由他實體改寫(R8);⑥前端時間戳以值比較(R20);⑦前端交出之時間戳為副本(R17);⑧前端 `setTableTags` 使已送出之輪詢當下結束,`delayEnd` 之 `reason` 增 `'reset'`(R9、R15).
+- 不變:字串、數字等時間戳之合併結果、鍵序、檔案內容、推播與取資料之事件序列及時刻(以固定種子之隨機情境新舊對拍 0 處不同).
+- 測試連動:S15、S19、`unit-diag` S3、E3、E3b、E3c、`unit-serverFile` 之「序列化失敗不寫檔」(原以存入即不可序列化之值觸發寫檔失敗,現於存入前即拒絕,改用 `mkFlakyTag`)、`unit-serverFile` 之「上層資料夾不存在」(釋放時重試而多一則 error).
+
 ## 4. 測試與驗收對應
+
+- 2026-12-30(sw1874)新增:`test/unit-serverTags.test.mjs`、`test/unit-clientTags.test.mjs`、`test/tools/fileKit.mjs`(讀寫失敗之注入,由 `unit-serverFile` 抽出)、`test/tools/tagKit.mjs`,並於 `test/unit-resetTags.test.mjs` 增 Q9~Q9g、擴充 Q8;對應見 R8、R9、R15、R17、R19、R20 之「測試」欄.鑑別力見 `sgud/state/state.md`.
 
 - 2026-12-28(sy1769)新增:`test/unit-resetTags.test.mjs`、`test/unit-emitter.test.mjs`,並於既有檔增補 B8、T3、T3b、S26、S26b、S26c、S27、S28、S28b、P6 之 `length` 案;對應見 R6、R7、R10、R15~R18 之「測試」欄.鑑別力:現行測試指向修前之 `src`(鏡像根)為 40 紅/332 過;17 項修正逐項改回皆有案轉紅;變異 169 項見 `sgud/state/state.md`.
 

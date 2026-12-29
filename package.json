@@ -1,13 +1,13 @@
 {
   "name": "w-sync-webdata",
-  "version": "1.1.80",
+  "version": "1.1.81",
   "description": "伺服端與前端(瀏覽器或Node.js)之間的資料表更新同步器",
   "main": "dist/w-sync-webdata-server.umd.js",
   "dependencies": {
-    "wsemi": "^1.9.129"
+    "wsemi": "^1.9.130"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.46"
+    "w-package-tools": "^1.1.47"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",

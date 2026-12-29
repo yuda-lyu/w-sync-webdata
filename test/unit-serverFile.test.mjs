@@ -6,6 +6,8 @@ import w from 'wsemi'
 import WSyncWebdataServer from '../src/WSyncWebdataServer.mjs'
 import { traceRec } from './tools/timeKit.mjs'
 import { fence, baselineTimers, settleTimers } from './tools/syncKit.mjs'
+import { injectRead, injectRename } from './tools/fileKit.mjs'
+import { mkFlakyTag } from './tools/tagKit.mjs'
 
 
 //伺服端同步器對時間戳檔之讀(P3)與寫(P4)
@@ -40,50 +42,6 @@ let mkServer = (fp, opt = {}) => {
         return rec.events.filter((e) => e.type === 'error').map((e) => e.msg)
     }
     return { s, rec, errs }
-}
-
-//injectReadOnce, 暫時令fs.readFileSync於讀指定檔時拋錯一次(模擬檔案存在但無法讀取, 如權限不足), 其餘照常
-let injectReadOnce = (fp, code = 'EACCES') => {
-    let orig = fs.readFileSync
-    let target = path.resolve(fp)
-    let hits = 0
-    fs.readFileSync = function(f, ...args) {
-        if (hits === 0 && typeof f === 'string' && path.resolve(f) === target) {
-            hits++
-            let err = new Error(`${code}: permission denied, open '${target}'`)
-            err.code = code
-            throw err
-        }
-        return orig.call(this, f, ...args)
-    }
-    return {
-        hits: () => hits,
-        restore: () => {
-            fs.readFileSync = orig
-        },
-    }
-}
-
-//injectRename, 暫時令fs.renameSync於目標為指定檔時拋錯(模擬Windows下目標被他行程開著之占用), 記錄呼叫次數
-let injectRename = (fp, code = 'EPERM') => {
-    let orig = fs.renameSync
-    let target = path.resolve(fp)
-    let calls = []
-    fs.renameSync = function(from, to, ...args) {
-        if (path.resolve(String(to)) === target) {
-            calls.push(String(to))
-            let err = new Error(`${code}: operation not permitted, rename '${from}' -> '${to}'`)
-            err.code = code
-            throw err
-        }
-        return orig.call(this, from, to, ...args)
-    }
-    return {
-        calls,
-        restore: () => {
-            fs.renameSync = orig
-        },
-    }
 }
 
 //injectWriteHalf, 暫時令fs.writeFileSync於寫入fdTmp下之檔時只寫入半份內容即拋ENOSPC(模擬寫到一半中斷): 就地寫入者其目標被截成半份, 先寫暫存檔者只留下半份暫存檔
@@ -160,7 +118,7 @@ describe('WSyncWebdataServer 時間戳檔之讀(P3)與寫(P4)', function() {
                     fs.writeFileSync(fp, st.content, 'utf8')
                 }
                 let { s, errs } = mkServer(fp)
-                let inj = st.inject ? injectReadOnce(fp, st.inject) : null
+                let inj = st.inject ? injectRead(fp, st.inject) : null
                 try {
                     s.initTableTags({ A: 'in1' }, m.mode)
                 }
@@ -202,7 +160,7 @@ describe('WSyncWebdataServer 時間戳檔之讀(P3)與寫(P4)', function() {
             }
             let { s, errs } = mkServer(fp)
             try {
-                let inj = st.inject ? injectReadOnce(fp, st.inject) : null
+                let inj = st.inject ? injectRead(fp, st.inject) : null
                 let r1 = null
                 try {
                     r1 = s.readTableTags()
@@ -236,7 +194,7 @@ describe('WSyncWebdataServer 時間戳檔之讀(P3)與寫(P4)', function() {
             let fp = fpOf()
             fs.writeFileSync(fp, content, 'utf8')
             let { s, errs } = mkServer(fp)
-            let inj = inject ? injectReadOnce(fp, inject) : null
+            let inj = inject ? injectRead(fp, inject) : null
             try {
                 s.readTableTags()
             }
@@ -460,15 +418,18 @@ describe('WSyncWebdataServer 時間戳檔之讀(P3)與寫(P4)', function() {
             s.initTableTags({ A: 'a0' }, 'useInputOnly')
             await rec.wait((e) => e.type === 'error')
             await fence()
+            assert.strict.equal(errs().length, 1)
         }
         finally {
             s.clearSync()
         }
         let ee = errs()
-        assert.strict.equal(ee.length, 1)
-        assert.strict.equal(ee[0].msg, 'writeTableTags catch')
-        assert.strict.equal(ee[0].err.message, 'can not write tableTags: invalid fp: must be in an existing folder')
-        assert.strict.equal(ee[0].err.code, 'ENOENT')
+        assert.strict.equal(ee.length, 2) //寫檔失敗者於釋放時重試一次, 仍失敗而再發一則
+        for (let e of ee) {
+            assert.strict.equal(e.msg, 'writeTableTags catch')
+            assert.strict.equal(e.err.message, 'can not write tableTags: invalid fp: must be in an existing folder')
+            assert.strict.equal(e.err.code, 'ENOENT')
+        }
         assert.strict.equal(fs.existsSync(dir), false) //未自動建立
     })
 
@@ -510,7 +471,7 @@ describe('WSyncWebdataServer 時間戳檔之讀(P3)與寫(P4)', function() {
             inj.restore()
             console.error = ce
         }
-        s.clearSync() //待寫旗標未成立(未經updateTableTag), 釋放不寫檔
+        s.clearSync() //寫檔失敗即為待寫, 此時占用已解除, 釋放時寫入成功而不再輸出
         assert.strict.equal(logs.length, 1)
         let all = dump(logs)
         assert.ok(all.includes('writeTableTags catch'))
@@ -531,13 +492,9 @@ describe('WSyncWebdataServer 時間戳檔之讀(P3)與寫(P4)', function() {
     it('P4 序列化失敗不寫檔(既有行為不變): 檔案位元組不變, 無暫存殘留, 不呼叫改名', async function() {
         let fp = fpOf()
         let { s, errs } = mkServer(fp, {
-            genTag: () => {
-                return {
-                    toJSON: () => {
-                        throw new Error('boom')
-                    },
-                }
-            },
+            genTag: () => mkFlakyTag(() => { //更新時可序列化, 其後寫檔與釋放時皆拋錯
+                throw new Error('boom')
+            }, { at: [2, 3] }),
         })
         s.initTableTags({ A: 'a0' }, 'useInputOnly')
         let oldBytes = fs.readFileSync(fp)
@@ -553,7 +510,7 @@ describe('WSyncWebdataServer 時間戳檔之讀(P3)與寫(P4)', function() {
         s.clearSync()
         assert.strict.equal(inj.calls.length, 0)
         assert.ok(fs.readFileSync(fp).equals(oldBytes))
-        assert.ok(errs().length >= 1)
+        assert.strict.equal(errs().length, 2) //writeTableTags一則, 釋放時重試一則
         assert.ok(errs().every((e) => e.err.message.startsWith('can not serialize tableTags')))
     })
 
