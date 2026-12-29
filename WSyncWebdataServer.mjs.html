@@ -46,9 +46,8 @@
     <section>
         <article>
             <pre class="prettyprint source linenums"><code>import fs from 'fs'
-import cloneDeep from 'lodash-es/cloneDeep.js'
 import get from 'lodash-es/get.js'
-import merge from 'lodash-es/merge.js'
+import cloneData from 'wsemi/src/cloneData.mjs'
 import now2str from 'wsemi/src/now2str.mjs'
 import genID from 'wsemi/src/genID.mjs'
 import evem from 'wsemi/src/evem.mjs'
@@ -68,11 +67,44 @@ import o2j from 'wsemi/src/o2j.mjs'
 import genEmit from './genEmit.mjs'
 
 
+//MODES, initTableTags之mode可有之值
+let MODES = ['useInputFirst', 'useStorageFirst', 'useInputOnly', 'useStorageOnly']
+
+
 //ERRNO_BY_PRECHECK, wsemi之fsWriteTextAtomic於前置檢查失敗時只回說明字串(無errno), 此為其對應之等價errno: 上層資料夾不存在為ENOENT, 目標不是檔案(資料夾等)為EISDIR
 let ERRNO_BY_PRECHECK = new Map([
     ['invalid fp: must be in an existing folder', 'ENOENT'],
     ['invalid fp: must be a file or not exist', 'EISDIR'],
 ])
+
+
+//isJsonValue, 是否為可以JSON表示之時間戳: 轉為JSON後內容不改變亦不消失; 有toJSON者(例如Date)以其結果判定, 陣列與物件之各層內容皆同一判定
+//  不可者: undefined、函數、Symbol、BigInt、非有限數字、無效之Date(成為null)、循環參照、轉換即拋錯者, 以及內容於轉換後消失之物件(Promise、Map、Set、RegExp、Error等)
+//  時間戳會寫入檔案並推播至前端, 改變或消失者使重啟後與前端所得皆不同於記憶體, 而JSON.stringify對此多不報錯
+function isJsonValue(v) {
+    try {
+        JSON.stringify(v, function(key, value) {
+            let b = false
+            if (value === null) {
+                b = this[key] === null //原值不是null者, 其內容已消失
+            }
+            else if (typeof value === 'object') {
+                b = Array.isArray(value) || isobj(value)
+            }
+            else {
+                b = typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value)
+            }
+            if (!b) {
+                throw new Error('not a JSON value')
+            }
+            return value
+        })
+    }
+    catch (err) {
+        return false
+    }
+    return true
+}
 
 
 /**
@@ -82,7 +114,7 @@ let ERRNO_BY_PRECHECK = new Map([
  * @param {Object} instWConverServer 輸入通訊服務實體物件，可使用例如WConverhpServer等建立，須具emit、on、off三個函數(含繼承而來者，故方法在原型上之類別實例亦可)，本同步器之函數將掛於其上並回傳同一物件；不具者若為有自有可列舉鍵之物件則拋錯，其餘(未給、{}、非物件等)提示後改用新建之EventEmitter
  * @param {Object} [opt={}] 輸入設定物件，預設{}。只讀其自有屬性且每鍵只讀一次；null視為未給；其他非一般物件(陣列、函數、類別實例等)時，一般之鍵視為未給而取預設，但嚴格鍵fpTableTags拋錯'invalid opt: must be a readable object'；opt.debug為true時對無效之值經wsemi之getOptReader輸出警告(opt.funLog給予時交給它，否則console.warn)
  * @param {String} [opt.fpTableTags='./tableTags.json'] 輸入儲存各資料表時間戳檔案路徑串，為寫入目標：未給(undefined、null)用預設'./tableTags.json'；給了而不是非空且非全空白之字串、或含NUL字元者，建構時同步拋錯(訊息如'invalid opt.fpTableTags: must be a non-empty string'，不含傳入之值)，不靜默改寫預設檔。時間戳檔以同夾暫存檔加改名取代寫入，故其上層資料夾須已存在(不存在時發出error事件)，且該路徑不得為資料夾、連結等非一般檔案
- * @param {Function} [opt.genTag=()=>'{random string}'] 輸入產生不重複識別碼函數，預設()=>'{random string}'
+ * @param {Function} [opt.genTag=()=>'{random string}'] 輸入產生不重複識別碼函數，須同步回傳可以JSON表示之值(建議為字串；條件見updateTableTag)，預設()=>'{random string}'
  * @param {Boolean} [opt.logDetail=false] 輸入診斷輸出是否還原為遮罩後之完整細節，只有布林true才生效，預設false(只輸出固定標籤與安全摘要)
  * @param {Function} [opt.funLog=null] 輸入診斷輸出函數，格式為(label, safe, detail)=>{}，給予時診斷輸出只交給它而不寫console，label為固定標籤，safe為只含errType與errCode之摘要，detail為遮罩後之完整細節(含錯誤訊息、檔案路徑與輸入值，供使用端遮罩或轉送)；其拋錯與回傳promise之reject皆被吞下，預設null。opt.debug為true時之選項警告亦交給它，形狀為(msg, { fn, reason, key })而無第三引數，msg為固定詞彙；兩者以第二引數有無reason分辨(診斷摘要只有errType、errCode)
  * @param {Function} [opt.onTrace=null] 輸入觀察回調函數，於內部事件發生當下同步呼叫，傳入一個凍結之事件物件{ type, ... }，供測試以事件(而非等待時間)同步與診斷；type為'queued'時為updateTableTag已接受並排入合併佇列(含tableName)，'flush'時為合併窗口屆滿而即將寫檔並發出changeTableTags(含dropped為被合併之較早更新數，無被合併者為0)；回調不帶接收者呼叫，其拋錯與回傳值皆忽略，不影響同步器；clearSync之後不再呼叫，預設null
@@ -302,7 +334,7 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
     let nowTableTags = {}
     let isCleared = false
     let isDirty = false //記憶體之時間戳有尚未落檔之變更
-    let lastWritten = null //本實體最後寫入檔案之內容, 釋放時據以判斷檔案是否已由其他實體接手
+    let known //本實體所知之檔案內容, 釋放時據以判斷檔案是否已由其他實體接手: 字串為初始化時讀得或最後寫入之內容, null為初始化時檔案不存在, undefined為不知(未曾讀寫, 或讀取失敗)
 
     //rd, opt之讀取器(wsemi之getOptReader: 只讀自有屬性且每鍵只讀一次, 非一般物件之opt視為各鍵皆未給; opt.debug為true時對無效值輸出警告)
     let rd = getOptReader('w-sync-webdata WSyncWebdataServer', opt, {
@@ -352,29 +384,34 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
         return err
     }
 
-    /**
-     * 讀取各資料表時間資料
-     *
-     * 檔案不存在時回傳{}且不發出事件；檔案存在但無法讀取、內容不是有效JSON、或內容不是一般物件(例如null、陣列、字串、數字)時，只發出一次error事件(msg為'readTableTags catch'，err.message為固定詞彙not readable、not valid JSON或not a JSON object，不含檔案路徑與內容，原因接於err.cause)並回傳{}，不停止、不另存損壞檔；內容為{}視為有效，不發出事件
-     *
-     * @memberof WSyncWebdataServer
-     * @returns {Object} 回傳各資料表時間戳物件
-     * @example
-     *
-     * let tableTags = wsds.readTableTags()
-     *
-     */
-    function readTableTags() {
-        let r = {}
+    //readFile, 讀取檔案目前之內容, 檔案不存在為null, 讀取失敗則拋錯
+    let readFile = () => {
+        return fs.existsSync(fpTableTags) ? fs.readFileSync(fpTableTags, 'utf8') : null
+    }
+
+    //peekFile, 同readFile, 但讀取失敗為undefined(無法判斷內容)
+    let peekFile = () => {
+        try {
+            return readFile()
+        }
+        catch (err) {
+            return undefined
+        }
+    }
+
+    //readTableTagsCore, 讀取時間戳檔, 回傳{ tableTags, content }, content為所讀之檔案內容(檔案不存在為null, 讀取失敗為undefined); 失敗時發出一次error事件
+    let readTableTagsCore = () => {
+        let tableTags = {}
+        let content
         let err = null
         try {
-            if (fs.existsSync(fpTableTags)) {
-                let c = fs.readFileSync(fpTableTags, 'utf8')
+            content = readFile()
+            if (content !== null) {
 
                 //j2o解析失敗之原因經funLog取回(以有無呼叫之旗標判斷, 同R13)
                 let hasCause = false
                 let cause = null
-                let o = j2o(c, {
+                let o = j2o(content, {
                     returnWithStateAndMsg: true,
                     funLog: (label, safe, detail) => {
                         hasCause = true
@@ -388,7 +425,7 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
                     err = genErr('can not read tableTags: file is not a JSON object')
                 }
                 else {
-                    r = o.msg
+                    tableTags = o.msg
                 }
             }
         }
@@ -401,11 +438,32 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
                 err,
             })
         }
-        return r
+        return { tableTags, content }
     }
 
-    //writeTableTagsCore, 將記憶體之時間戳寫入檔案, 回傳錯誤或null; 序列化失敗(例如genTag回傳不可序列化之值)時不寫檔, 以免截空既有檔案
+    /**
+     * 讀取各資料表時間資料
+     *
+     * 檔案不存在時回傳{}且不發出事件；檔案存在但無法讀取、內容不是有效JSON、或內容不是一般物件(例如null、陣列、字串、數字)時，只發出一次error事件(msg為'readTableTags catch'，err.message為固定詞彙not readable、not valid JSON或not a JSON object，不含檔案路徑與內容，原因接於err.cause)並回傳{}，不停止、不另存損壞檔；內容為{}視為有效，不發出事件
+     *
+     * @memberof WSyncWebdataServer
+     * @returns {Object} 回傳各資料表時間戳物件
+     * @example
+     *
+     * let tableTags = wsds.readTableTags()
+     *
+     */
+    function readTableTags() {
+
+        //不更新known: 使用端於他實體接手後呼叫者, 所讀得者非本實體之內容
+        return readTableTagsCore().tableTags
+    }
+
+    //writeTableTagsCore, 將記憶體之時間戳寫入檔案, 回傳錯誤或null; 序列化失敗(例如時間戳之toJSON於此時才拋錯)時不寫檔, 以免截空既有檔案
     let writeTableTagsCore = () => {
+
+        //isDirty, 先設為待寫, 寫入成功才清除: 任何一種失敗皆由之後之更新或釋放重試
+        isDirty = true
 
         //o2j序列化失敗之回傳msg為固定詞彙(不含原生錯誤之文字, 因其可能含輸入內容), 原生錯誤只經其診斷出口funLog交出
         //  此funLog只為取回原因, 不給logDetail(免o2j自行輸出至console, 本套件之error事件仍為一則), 亦不轉交使用端之opt.funLog
@@ -427,7 +485,7 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
 
         //寫檔: 先寫同夾暫存檔再改名取代(wsemi之fsWriteTextAtomic), 寫到一半中斷時舊檔仍完整、不留半截檔; 失敗時回傳error而不拋錯
         //  createParent為false: 上層資料夾不存在時維持失敗(與就地寫入相同), 不自動建立
-        //  retries為1: Windows下目標被他行程開著時改名會失敗, 至多重試1次(同步等待約50ms), 主執行緒總阻塞上限約100ms; 失敗時待寫旗標(isDirty)與lastWritten皆維持, 由下次更新或釋放重試
+        //  retries為1: Windows下目標被他行程開著時改名會失敗, 至多重試1次(同步等待約50ms), 主執行緒總阻塞上限約100ms
         //  原因同R13經funLog取回接為cause(此funLog只為取回, 不給logDetail, 不轉交使用端之opt.funLog)
         let wHasCause = false
         let wCause = null
@@ -441,12 +499,17 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
         })
         if (w.error !== undefined) {
 
+            //known, 尚不知檔案內容者(未讀檔即寫入, 或先前讀取失敗)以此時之內容為準: 此次寫入原即要取代它, 釋放時內容仍相同者可重試
+            if (known === undefined) {
+                known = peekFile()
+            }
+
             //wsemi對前置檢查(上層資料夾不存在、目標不是檔案)之失敗只回說明字串而無errno, 對應至等價之errno, 使預設輸出之安全摘要(errCode)與就地寫入時相同
             let why = w.error instanceof Error ? w.error.message : String(w.error)
             let code = w.error instanceof Error ? w.error.code : ERRNO_BY_PRECHECK.get(why)
             return genErr(`can not write tableTags: ${why}`, wHasCause, wCause, code)
         }
-        lastWritten = r.msg
+        known = r.msg
         isDirty = false
         return null
     }
@@ -479,12 +542,30 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
 
     }
 
+    //copyTableTags, 取得傳入之各表時間戳物件之副本(一般物件, 只含自有屬性); 讀取其內容即拋錯、或有任一表之時間戳無法以JSON表示者, 發出error事件並回傳null
+    let copyTableTags = (tableTags, nameFun) => {
+        try {
+            let r = { ...cloneData(tableTags) }
+            if (!Object.values(r).every((v) => isJsonValue(v))) {
+                throw new Error('invalid tableTags: must be serializable to JSON without loss')
+            }
+            return r
+        }
+        catch (err) {
+            eeEmit('error', {
+                msg: `invalid tableTags for ${nameFun}`,
+                err,
+            })
+            return null
+        }
+    }
+
     /**
      * 初始化各資料表時間資料
      *
      * @memberof WSyncWebdataServer
-     * @param {Object} tableTags 輸入各資料表時間戳物件，未給(undefined、null)皆視同{}，但mode為'useInputOnly'時未給者發出error事件且不作用、不寫檔(此模式以傳入者完全取代檔案內容，要清空須明給{})；其他非物件則發出error事件且不作用。傳入之物件複製後才作為內部狀態，之後之更新不會修改該物件
-     * @param {String} [mode='useInputFirst'] 輸入使用設定方式字串，可有'useInputFirst'代表使用傳入設定優先再與既有JSON檔設定合併，為預設值，'useStorageFirst'代表使用既有JSON檔設定優先再與傳入設定合併(合併於新物件，不改寫傳入之tableTags)，'useInputOnly'代表只使用傳入設定，'useStorageOnly'代表只使用既有JSON檔設定；非此四者則拋錯，訊息為固定詞彙(invalid mode: must be one of ...)，不含傳入之值
+     * @param {Object} tableTags 輸入各資料表時間戳物件，未給(undefined、null)皆視同{}，但mode為'useInputOnly'時未給者發出error事件且不作用、不寫檔(此模式以傳入者完全取代檔案內容，要清空須明給{})；其他非物件、讀取其內容即拋錯、或有任一表之時間戳無法以JSON表示(條件見updateTableTag)者，發出error事件且整次不作用、不寫檔(mode為'useStorageOnly'時不使用傳入者，故不讀取其內容)。只取其自有屬性，複製後才作為內部狀態，之後之更新不會修改該物件，呼叫端其後之修改亦不影響內部狀態
+     * @param {String} [mode='useInputFirst'] 輸入使用設定方式字串，合併皆以表名為單位，同一表取優先者之整個時間戳(時間戳為物件或陣列者不逐欄合併)。可有'useInputFirst'代表使用傳入設定優先再與既有JSON檔設定合併，為預設值，'useStorageFirst'代表使用既有JSON檔設定優先再與傳入設定合併(合併於新物件，不改寫傳入之tableTags)，'useInputOnly'代表只使用傳入設定，'useStorageOnly'代表只使用既有JSON檔設定；非此四者則拋錯，訊息為固定詞彙(invalid mode: must be one of ...)，不含傳入之值
      * @returns {Undefined} 無回傳
      * @example
      *
@@ -494,12 +575,6 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
      *
      */
     function initTableTags(tableTags, mode = 'useInputFirst') {
-        // mode可有:
-        // useInputFirst
-        // useStorageFirst
-        // useInputOnly
-        // useStorageOnly
-
         //check
         if (isCleared) {
             return
@@ -517,32 +592,30 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
             return
         }
 
-        //mode
-        if (mode === 'useInputOnly') {
-            //複製後才作為內部狀態, 與呼叫端所持之物件互不影響; 讀取其內容即拋錯者無法複製, 不作用
-            try {
-                nowTableTags = cloneDeep(tableTags)
-            }
-            catch (err) {
-                eeEmit('error', {
-                    msg: 'invalid tableTags for initTableTags',
-                    err,
-                })
+        //check
+        if (!MODES.includes(mode)) {
+            throw new Error(`invalid mode: must be one of 'useInputFirst', 'useStorageFirst', 'useInputOnly', 'useStorageOnly'`) //固定訊息, 不含傳入之值
+        }
+
+        //input, 先取得完整之副本才讀檔與更新狀態, 無法取得者不作用
+        let input = {}
+        if (mode !== 'useStorageOnly') {
+            input = copyTableTags(tableTags, 'initTableTags')
+            if (input === null) {
                 return
             }
         }
-        else if (mode === 'useStorageOnly') {
-            nowTableTags = readTableTags()
+
+        //storage
+        let storage = {}
+        if (mode !== 'useInputOnly') {
+            let r = readTableTagsCore()
+            storage = r.tableTags
+            known = r.content
         }
-        else if (mode === 'useInputFirst') {
-            nowTableTags = merge(readTableTags(), tableTags)
-        }
-        else if (mode === 'useStorageFirst') {
-            nowTableTags = merge({}, tableTags, readTableTags()) //合併至新物件, 不改寫傳入之tableTags
-        }
-        else {
-            throw new Error(`invalid mode: must be one of 'useInputFirst', 'useStorageFirst', 'useInputOnly', 'useStorageOnly'`) //固定訊息, 不含傳入之值
-        }
+
+        //合併以表名為單位, 同一表取後者之整個時間戳
+        nowTableTags = mode === 'useStorageFirst' ? { ...input, ...storage } : { ...storage, ...input }
 
         //writeTableTags
         writeTableTags()
@@ -550,10 +623,10 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
     }
 
     /**
-     * 直接設定各資料表時間資料，與目前之時間戳合併後寫入檔案
+     * 直接設定各資料表時間資料，與目前之時間戳合併後寫入檔案。合併以表名為單位，同一表以傳入之整個時間戳取代(時間戳為物件或陣列者不逐欄合併)
      *
      * @memberof WSyncWebdataServer
-     * @param {Object} tableTags 輸入各資料表時間戳物件，未給(undefined、null)皆視同{}，其他非物件則發出error事件且不作用
+     * @param {Object} tableTags 輸入各資料表時間戳物件，未給(undefined、null)皆視同{}，其他非物件、讀取其內容即拋錯、或有任一表之時間戳無法以JSON表示(條件見updateTableTag)者，發出error事件且整次不作用、不寫檔。只取其自有屬性，複製後才作為內部狀態，呼叫端其後之修改不影響內部狀態
      * @returns {Undefined} 無回傳
      * @example
      *
@@ -580,8 +653,14 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
             return
         }
 
-        //merge
-        nowTableTags = merge(nowTableTags, tableTags)
+        //input, 先取得完整之副本才更新狀態, 無法取得者不作用
+        let input = copyTableTags(tableTags, 'setTableTags')
+        if (input === null) {
+            return
+        }
+
+        //合併以表名為單位, 同一表取傳入之整個時間戳
+        nowTableTags = { ...nowTableTags, ...input }
 
         //writeTableTags
         writeTableTags()
@@ -599,7 +678,7 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
      *
      */
     function getTableTags() {
-        return cloneDeep(nowTableTags)
+        return cloneData(nowTableTags)
     }
 
     //updateTableTagFlush, 合併窗口屆滿時之寫檔與推播, 推播為nowTableTags當下之副本(監聽器修改它不影響內部狀態與檔案); 釋放時clearSync已呼叫debounce之cancel丟棄未執行之任務, 故釋放後不會屆滿執行(此函數同步執行, 無跨釋放之未完成部分)
@@ -609,7 +688,7 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
         writeTableTags()
 
         //emit
-        eeEmit('changeTableTags', cloneDeep(nowTableTags))
+        eeEmit('changeTableTags', cloneData(nowTableTags))
 
     }
 
@@ -626,6 +705,8 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
 
     /**
      * 更新指定資料表之時間戳，當資料表更新時需調用此函數，約200ms內之多次更新合併為一次寫檔與推播(以每10ms偵測，於超過200ms未有更新時執行)；持續有更新且間隔皆小於200ms時，推播會延至更新停止後
+     *
+     * 時間戳由opt.genTag產生，複製後存入，須為可以JSON表示之值：null、布林值、有限數字、字串、有toJSON且其結果合於此條件者(例如有效之Date)，以及內容皆合於此條件之陣列與物件。其餘(undefined、函數、Symbol、BigInt、NaN、Infinity、Promise、Map等，轉為JSON後會改變或消失者，或讀取其內容即拋錯者)發出error事件(含tableName)且不作用：該表維持原時間戳，不寫檔亦不推播
      *
      * @memberof WSyncWebdataServer
      * @param {String} tableName 輸入欲更新指定資料表名稱字串，非有效字串時發出error事件且不作用
@@ -660,6 +741,22 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
             return
         }
 
+        //check, 複製後才作為內部狀態, 與genTag所持之物件互不影響; 無法複製或無法以JSON表示者不作用
+        try {
+            tag = cloneData(tag)
+            if (!isJsonValue(tag)) {
+                throw new Error('invalid opt.genTag: must return a value serializable to JSON without loss')
+            }
+        }
+        catch (err) {
+            eeEmit('error', {
+                msg: 'invalid timeTag for updateTableTag',
+                err,
+                tableName,
+            })
+            return
+        }
+
         //modify
         nowTableTags[tableName] = tag
         isDirty = true
@@ -689,7 +786,7 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
     function onChangeUpdateTableTag() {} onChangeUpdateTableTag()
 
     /**
-     * 釋放資源：取消待觸發之寫檔與推播及已排程之事件(合併窗口之偵測計時器於呼叫當下立即停止，不留存活計時器)，並將尚未落檔之時間戳寫入檔案(不推播；檔案內容已非本實體最後寫入者代表已由其他實體接手，不覆寫)，之後各寫入類函數皆不作用且不再派發任何事件，讀取類函數照常，可重複呼叫。落檔失敗時於本函數內同步發出error事件。同一時間戳檔重建實體時，宜先釋放舊實體再建立新實體
+     * 釋放資源：取消待觸發之寫檔與推播及已排程之事件(合併窗口之偵測計時器於呼叫當下立即停止，不留存活計時器)，並將尚未落檔之時間戳(含先前寫檔失敗者)寫入檔案(不推播；只於檔案不存在，或其內容仍為本實體初始化時讀得、最後寫入、或(先前不知其內容者)寫檔失敗當時之內容時才寫，其餘代表已由其他實體接手或無法判斷，不覆寫)，之後各寫入類函數皆不作用且不再派發任何事件，讀取類函數照常，可重複呼叫。落檔失敗時於本函數內同步發出error事件。同一時間戳檔重建實體時，宜先釋放舊實體再建立新實體
      *
      * @memberof WSyncWebdataServer
      * @returns {Undefined} 無回傳
@@ -709,19 +806,11 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
         let err = null
         if (isDirty) {
 
-            //c, 檔案目前內容, 讀取失敗時視為無法判斷而不覆寫
-            let c = null
-            try {
-                if (fs.existsSync(fpTableTags)) {
-                    c = fs.readFileSync(fpTableTags, 'utf8')
-                }
-            }
-            catch (e) {
-                c = undefined
-            }
+            //content, 檔案目前內容, 讀取失敗(undefined)時視為無法判斷而不覆寫
+            let content = peekFile()
 
-            //檔案不存在, 或仍為本實體最後寫入之內容者才寫入
-            if (c === null || c === lastWritten) {
+            //檔案不存在, 或仍為本實體所知之內容者才寫入; known為null(初始化時檔案不存在)而現有檔案者, 為其他實體所建
+            if (content === null || (content !== undefined &amp;&amp; content === known)) {
                 err = writeTableTagsCore()
             }
 
@@ -772,7 +861,7 @@ export default WSyncWebdataServer
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 29 2026 00:04:26 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 30 2026 03:33:17 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

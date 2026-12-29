@@ -80,7 +80,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line254">line 254</a>
+        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line286">line 286</a>
     </li></ul></dd>
     
 
@@ -333,7 +333,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入產生不重複識別碼函數，預設()=&gt;'{random string}'</p></td>
+            <td class="description last"><p>輸入產生不重複識別碼函數，須同步回傳可以JSON表示之值(建議為字串；條件見updateTableTag)，預設()=&gt;'{random string}'</p></td>
         </tr>
 
     
@@ -544,13 +544,13 @@
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>釋放資源：取消待觸發之寫檔與推播及已排程之事件(合併窗口之偵測計時器於呼叫當下立即停止，不留存活計時器)，並將尚未落檔之時間戳寫入檔案(不推播；檔案內容已非本實體最後寫入者代表已由其他實體接手，不覆寫)，之後各寫入類函數皆不作用且不再派發任何事件，讀取類函數照常，可重複呼叫。落檔失敗時於本函數內同步發出error事件。同一時間戳檔重建實體時，宜先釋放舊實體再建立新實體</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>釋放資源：取消待觸發之寫檔與推播及已排程之事件(合併窗口之偵測計時器於呼叫當下立即停止，不留存活計時器)，並將尚未落檔之時間戳(含先前寫檔失敗者)寫入檔案(不推播；只於檔案不存在，或其內容仍為本實體初始化時讀得、最後寫入、或(先前不知其內容者)寫檔失敗當時之內容時才寫，其餘代表已由其他實體接手或無法判斷，不覆寫)，之後各寫入類函數皆不作用且不再派發任何事件，讀取類函數照常，可重複呼叫。落檔失敗時於本函數內同步發出error事件。同一時間戳檔重建實體時，宜先釋放舊實體再建立新實體</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line654">line 654</a>
+        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line751">line 751</a>
     </li></ul></dd>
     
 
@@ -663,7 +663,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line554">line 554</a>
+        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line633">line 633</a>
     </li></ul></dd>
     
 
@@ -776,7 +776,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line449">line 449</a>
+        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line530">line 530</a>
     </li></ul></dd>
     
 
@@ -886,7 +886,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入各資料表時間戳物件，未給(undefined、null)皆視同{}，但mode為'useInputOnly'時未給者發出error事件且不作用、不寫檔(此模式以傳入者完全取代檔案內容，要清空須明給{})；其他非物件則發出error事件且不作用。傳入之物件複製後才作為內部狀態，之後之更新不會修改該物件</p></td>
+            <td class="description last"><p>輸入各資料表時間戳物件，未給(undefined、null)皆視同{}，但mode為'useInputOnly'時未給者發出error事件且不作用、不寫檔(此模式以傳入者完全取代檔案內容，要清空須明給{})；其他非物件、讀取其內容即拋錯、或有任一表之時間戳無法以JSON表示(條件見updateTableTag)者，發出error事件且整次不作用、不寫檔(mode為'useStorageOnly'時不使用傳入者，故不讀取其內容)。只取其自有屬性，複製後才作為內部狀態，之後之更新不會修改該物件，呼叫端其後之修改亦不影響內部狀態</p></td>
         </tr>
 
     
@@ -926,7 +926,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入使用設定方式字串，可有'useInputFirst'代表使用傳入設定優先再與既有JSON檔設定合併，為預設值，'useStorageFirst'代表使用既有JSON檔設定優先再與傳入設定合併(合併於新物件，不改寫傳入之tableTags)，'useInputOnly'代表只使用傳入設定，'useStorageOnly'代表只使用既有JSON檔設定；非此四者則拋錯，訊息為固定詞彙(invalid mode: must be one of ...)，不含傳入之值</p></td>
+            <td class="description last"><p>輸入使用設定方式字串，合併皆以表名為單位，同一表取優先者之整個時間戳(時間戳為物件或陣列者不逐欄合併)。可有'useInputFirst'代表使用傳入設定優先再與既有JSON檔設定合併，為預設值，'useStorageFirst'代表使用既有JSON檔設定優先再與傳入設定合併(合併於新物件，不改寫傳入之tableTags)，'useInputOnly'代表只使用傳入設定，'useStorageOnly'代表只使用既有JSON檔設定；非此四者則拋錯，訊息為固定詞彙(invalid mode: must be one of ...)，不含傳入之值</p></td>
         </tr>
 
     
@@ -995,7 +995,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line642">line 642</a>
+        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line739">line 739</a>
     </li></ul></dd>
     
 
@@ -1136,7 +1136,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line320">line 320</a>
+        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line409">line 409</a>
     </li></ul></dd>
     
 
@@ -1243,13 +1243,13 @@
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>直接設定各資料表時間資料，與目前之時間戳合併後寫入檔案</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>直接設定各資料表時間資料，與目前之時間戳合併後寫入檔案。合併以表名為單位，同一表以傳入之整個時間戳取代(時間戳為物件或陣列者不逐欄合併)</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line517">line 517</a>
+        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line590">line 590</a>
     </li></ul></dd>
     
 
@@ -1343,7 +1343,7 @@
 
             
 
-            <td class="description last"><p>輸入各資料表時間戳物件，未給(undefined、null)皆視同{}，其他非物件則發出error事件且不作用</p></td>
+            <td class="description last"><p>輸入各資料表時間戳物件，未給(undefined、null)皆視同{}，其他非物件、讀取其內容即拋錯、或有任一表之時間戳無法以JSON表示(條件見updateTableTag)者，發出error事件且整次不作用、不寫檔。只取其自有屬性，複製後才作為內部狀態，呼叫端其後之修改不影響內部狀態</p></td>
         </tr>
 
     
@@ -1406,13 +1406,14 @@
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>更新指定資料表之時間戳，當資料表更新時需調用此函數，約200ms內之多次更新合併為一次寫檔與推播(以每10ms偵測，於超過200ms未有更新時執行)；持續有更新且間隔皆小於200ms時，推播會延至更新停止後</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>更新指定資料表之時間戳，當資料表更新時需調用此函數，約200ms內之多次更新合併為一次寫檔與推播(以每10ms偵測，於超過200ms未有更新時執行)；持續有更新且間隔皆小於200ms時，推播會延至更新停止後</p>
+<p>時間戳由opt.genTag產生，複製後存入，須為可以JSON表示之值：null、布林值、有限數字、字串、有toJSON且其結果合於此條件者(例如有效之Date)，以及內容皆合於此條件之陣列與物件。其餘(undefined、函數、Symbol、BigInt、NaN、Infinity、Promise、Map等，轉為JSON後會改變或消失者，或讀取其內容即拋錯者)發出error事件(含tableName)且不作用：該表維持原時間戳，不寫檔亦不推播</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line592">line 592</a>
+        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line673">line 673</a>
     </li></ul></dd>
     
 
@@ -1575,7 +1576,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line417">line 417</a>
+        <a href="WSyncWebdataServer.mjs.html">WSyncWebdataServer.mjs</a>, <a href="WSyncWebdataServer.mjs.html#line480">line 480</a>
     </li></ul></dd>
     
 
@@ -1687,7 +1688,7 @@
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 29 2026 00:04:26 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 30 2026 03:33:17 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
