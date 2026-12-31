@@ -2,7 +2,7 @@
 
 本檔記當前已開發功能之最新狀態:做到哪裡、對應之規則帳本條目與測試檔、已知缺口與待辦、最近一次驗證或發布之版本.只記現況、不寫過程(過程寫入 `sgud/exp/experience.md`).
 
-更新日期:2026-12-30(sw1874:時間戳之值、寫檔失敗之重試、輪詢於重設時結束修正輪結束時).歷輪結論與其驗證紀錄(2026-12-28 以前)已逐字搬至 `sgud/state/state_rounds_20261222.md`.
+更新日期:2026-12-31(js1982:合併推播之上限、JSON 會丟棄之鍵、序列化失敗後之重試、逾時與重設修正輪結束時).歷輪結論與其驗證紀錄(2026-12-30 以前)已逐字搬至 `sgud/state/state_rounds_20261222.md`.
 
 ## 功能與規則對應
 
@@ -28,14 +28,18 @@
 | 伺服端合併以表名為單位取代整個時間戳,傳入者與 `genTag` 之回傳值皆取副本;讀取即拋錯之物件發 error 而狀態與檔案不變 | 完成(2026-12-30,sw1874) | R17、R6 | `test/unit-serverTags.test.mjs` G1~G2、M1~M5 |
 | 伺服端時間戳須可以 JSON 表示(`isJsonValue` 為唯一判定),不可者發 error 且不作用 | 完成(2026-12-30,sw1874) | R19 | `test/unit-serverTags.test.mjs` J1~J3、`test/unit-diag.test.mjs` S8 |
 | 前端時間戳以值比較;`refreshTable`、`getData`、`error` 與 `onTrace` 之 `timeTag` 為副本 | 完成(2026-12-30,sw1874) | R20、R17 | `test/unit-clientTags.test.mjs` V1~V7、X1~X6 |
+| 伺服端持續更新時之推播上限:自第一筆尚未推播之更新起滿 1 秒即寫檔並推播 | 完成(2026-12-31,js1982;晚於 1.1.81 之版本起生效) | R21、R11 | `test/unit-WSyncWebdataServer.test.mjs` S29~S29j、S30 |
+| 未讀檔之實體其序列化失敗者,`clearSync` 亦重試 | 完成(2026-12-31,js1982) | R8 | `test/unit-serverTags.test.mjs` W3~W3d |
+| `toJSON` 結果為 `null` 者照收;JSON 會丟棄之鍵(陣列索引以外之鍵、可列舉之 Symbol 鍵)發 error 且不作用 | 完成(2026-12-31,js1982) | R19 | `test/unit-serverTags.test.mjs` J1~J4 |
+| 前端 `refreshTable` 逾時之 `error` 於派發當下重查請求是否仍有效 | 完成(2026-12-31,js1982) | R15 | `test/unit-resetTags.test.mjs` Q1e |
 | 前端 `setTableTags` 使已送出之輪詢當下結束(計時器一併清除),隨即可再輪詢 | 完成(2026-12-30,sw1874) | R9、R15 | `test/unit-resetTags.test.mjs` Q8、Q9~Q9g |
 
-## 本輪(sw1874,2026-12-30,外審發現之修正)結論
+## 本輪(js1982,2026-12-31,外審發現之修正)結論
 
-- 兩件外審共十條全部重現成立;修八條(其中兩條為同一處),兩條不改而記為已知限制(合併窗口內之佇列成長、同一時刻大量呼叫,規則帳本 §2).
-- 對外變更見 README〈Breaking changes〉「Later than 1.1.80」與規則帳本 §3 之 2026-12-30 條.
-- 鑑別力:現行測試指向修前之 `src`,六個受影響之測試檔 111 紅/213 過(過者為釘住不變行為之案);23 項修正逐項改回皆有案轉紅.
-- 變異驗證(對 HEAD 之 `src` 異動行產生 270 項,未抽樣):第一輪擊殺 261、存活 9、逾時 0;補 X6 後重跑其中 4 項皆轉為被殺,其餘 5 項為等價(只作真假判斷之初值三項、不被讀取之內部訊息、函數結尾之 `return undefined`),以加哨兵之自訂變異為證.
+- 兩件外審與排程一項(合併推播之上限)共六條:修五條,一條只改帳本敘述(事件物件之函數為同步 generator 者照收,R16).改前皆已重現.
+- 對外變更見 README〈Breaking changes〉「Later than 1.1.81」與規則帳本 §3 之 2026-12-31 條.
+- 鑑別力:現行測試指向修前之 `src`,三個受影響之測試檔 33 紅/186 過(紅者皆為本輪新增之案;其後另加對照案 S29j);7 項逐項改回皆有案轉紅.
+- 變異驗證(對修前 `src` 之改動行產生 139 項,未抽樣):殺 137,存活 2 項皆等價(`hasLostKey` 到不了之末行、`copyJsonValue` 之多餘條件,後者已簡化並另驗 11 項皆殺);`waiting` 之四處清除與絕對值判斷以人工逐一拿掉,皆有案轉紅.
 
 ## 已知缺口
 
@@ -51,5 +55,5 @@
 
 ## 最近一次驗證/發布
 
-- 發布:本輪無(`package.json` 版本 1.1.80,不改 version;本輪之變更列於 README「Later than 1.1.80」).
-- 驗證(2026-12-30,sw1874):`npm test` 524 passing、0 failing;eslint 0 error;jsdoc 可產出(輸出至暫存夾,未動 `docs`);readme-lint、private-guard、eol-check 通過;新舊對拍 450 個固定種子情境 0 處不同(不含刻意改變之情境;先植入 12 種差異皆驗得出來);直接依賴者 w-serv-webdata 之 28 個單元測試檔接現行 `src` 為 959 passing、0 failing,無只在改前通過之案.
+- 發布:本輪無(`package.json` 版本 1.1.81,不改 version;本輪之變更列於 README「Later than 1.1.81」).
+- 驗證(2026-12-31,js1982,wsemi 1.9.132):`npm test` 573 passing、0 failing;eslint 0 error;readme-lint、private-guard、eol-check 通過;新舊對拍 360 個固定種子情境 0 處不同(限不受上限影響之排程;持續更新逾 1 秒者作正例,驗得出不同).

@@ -445,7 +445,9 @@ function WSyncWebdataClient(instWConverClient, opt = {}) {
                             trace('timeout', { target: 'table', ...info(), ms: refreshTimeout, reported: isReport })
                         }
                         if (isReport) {
-                            eeEmit('error', {
+
+                            //派發前(含於觀察回調內)時間戳已被重設者不派發, 同getData
+                            eeEmitWhen(() => entry.seq > seqReset, 'error', {
                                 msg: 'can not get table data: ' + k,
                                 err: new Error(`refreshTable timeout[${refreshTimeout}ms]`),
                                 ...info(),

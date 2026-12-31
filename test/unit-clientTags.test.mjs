@@ -5,7 +5,7 @@ import { traceRec } from './tools/timeKit.mjs'
 import { fence, within, baselineTimers, settleTimers } from './tools/syncKit.mjs'
 
 
-//前端時間戳之比較與交出, 規則見sgud/rule/rulebook.md之R17、R20
+//前端時間戳之比較與交出, 規則見sgud/rule/rulebook_input.md之R17、rulebook_client.md之R20
 //  規格R20: 時間戳以值比較, 值相等者(含內容相同之物件、陣列、Date, 以及NaN)視為未變而不重取; 型別不同者(例如1與'1')不相等
 //  規格R17: 交給使用端之時間戳(refreshTable、getData、error事件與onTrace)為副本, 使用端修改之不影響之後之提交與通報
 

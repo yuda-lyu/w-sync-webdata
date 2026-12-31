@@ -5,10 +5,11 @@ import WSyncWebdataServer from '../src/WSyncWebdataServer.mjs'
 import { traceRec } from './tools/timeKit.mjs'
 import { fence, baselineTimers, settleTimers } from './tools/syncKit.mjs'
 import { injectRead, injectRename } from './tools/fileKit.mjs'
+import { mkFlakyTag } from './tools/tagKit.mjs'
 
 
-//伺服端時間戳之存入與落檔, 規則見sgud/rule/rulebook.md之R8、R17、R19
-//  規格R8: 寫檔失敗即為待寫, 由之後之更新或釋放(clearSync)重試; 釋放時只於檔案不存在, 或其內容仍為本實體所知者(初始化讀得、寫檔失敗當時、或最後寫入)才寫, 其餘(他實體已改寫、無法判斷)不覆寫
+//伺服端時間戳之存入與落檔, 規則見sgud/rule/rulebook_input.md之R8、R17、R19
+//  規格R8: 寫檔失敗(含序列化失敗)即為待寫, 由之後之更新或釋放(clearSync)重試; 釋放時只於檔案不存在, 或其內容仍為本實體所知者(初始化讀得、寫檔失敗當時、或最後寫入)才寫, 其餘(他實體已改寫、無法判斷)不覆寫
 //  規格R17: 傳入者與genTag之回傳值複製後才作為內部狀態; 合併以表名為單位, 同一表取優先者之整個時間戳
 //  規格R19: 不可以JSON表示之時間戳、讀取即拋錯之物件: 發error事件, 狀態與檔案皆不變
 
@@ -279,6 +280,55 @@ describe('WSyncWebdataServer 時間戳之存入與落檔', function() {
         assert.equal(b.read(), '{"A":"g1"}')
     })
 
+    //flaky, 判定時可以JSON表示而於第2次(寫檔時)序列化才拋錯之時間戳, at另指定拋錯之次數
+    let flaky = (at = [2]) => mkFlakyTag(() => {
+        throw new Error('boom')
+    }, { at })
+
+    for (let [name, write] of [
+        ['setTableTags', (s, v) => s.setTableTags({ A: v })],
+        ['initTableTags(useInputOnly)', (s, v) => s.initTableTags({ A: v }, 'useInputOnly')],
+    ]) {
+
+        it(`W3 未曾讀檔而${name}於寫檔時序列化失敗: 釋放時內容未變者寫入, 不再發error`, async function() {
+            let { s, of, read } = mk(STORED)
+            write(s, flaky())
+            await fence()
+            assert.deepEqual(of('error').map((e) => e.msg), ['writeTableTags catch'])
+            assert.equal(read(), STORED)
+            s.clearSync()
+            assert.equal(read(), '{"A":"v"}')
+            assert.equal(of('error').length, 1)
+        })
+
+        it(`W3b 未曾讀檔而${name}於寫檔時序列化失敗, 其後檔案由他實體改寫: 釋放時不覆寫`, function() {
+            let { s, fp, read } = mk(STORED)
+            write(s, flaky())
+            fs.writeFileSync(fp, '{"A":"other"}', 'utf8')
+            s.clearSync()
+            assert.equal(read(), '{"A":"other"}')
+        })
+
+    }
+
+    it('W3c 未曾讀檔而序列化一直失敗: 釋放時再試一次, 仍失敗則另發一則error, 檔案不變', async function() {
+        let { s, of, read } = mk(STORED)
+        s.setTableTags({ A: flaky([2, 3]) })
+        await fence()
+        s.clearSync()
+        assert.deepEqual(of('error').map((e) => e.msg), ['writeTableTags catch', 'writeTableTags catch'])
+        assert.equal(read(), STORED)
+    })
+
+    it('W3d 已寫入過之後, 檔案由他實體改寫而本實體序列化失敗: 基準仍為本實體最後寫入者, 釋放時不覆寫', function() {
+        let { s, fp, read } = mk()
+        s.initTableTags({ A: 'a0' }, 'useInputOnly')
+        fs.writeFileSync(fp, '{"A":"other"}', 'utf8')
+        s.setTableTags({ A: flaky() })
+        s.clearSync()
+        assert.equal(read(), '{"A":"other"}')
+    })
+
     //R19 讀取即拋錯之物件
 
     //thrower, 其A可讀而B讀取即拋錯(先讀得A, 供驗證狀態無部分更新)
@@ -412,6 +462,12 @@ describe('WSyncWebdataServer 時間戳之存入與落檔', function() {
         }
     }
     class Empty {}
+    class NullDate extends Date {
+        toJSON() {
+            return null
+        }
+    }
+    let hidden = (v, key) => Object.defineProperty(v, key, { value: NaN, enumerable: false })
     let goods = {
         'null': null,
         'false': false,
@@ -428,6 +484,12 @@ describe('WSyncWebdataServer 時間戳之存入與落檔', function() {
         '無屬性之類別實例': new Empty(),
         'toJSON回傳字串': { toJSON: () => 'x' },
         'toJSON回傳null之外之有效物件': { toJSON: () => ({ a: [1] }) },
+        'toJSON回傳null': { toJSON: () => null },
+        '巢狀之toJSON回傳null': { a: [1, { toJSON: () => null }], b: { toJSON: () => ({ c: null }) } },
+        'toJSON回傳null之有效Date子類別': new NullDate(0),
+        '物件有不可列舉之鍵': hidden({ a: 1 }, 'x'),
+        '物件有不可列舉之Symbol鍵': hidden({ a: 1 }, Symbol('x')),
+        '有toJSON之物件, 其內部另有不可表示者': { toJSON: () => 'x', list: Object.assign([1], { x: 1 }), n: NaN, [Symbol('x')]: 1 },
     }
     let circular = { a: 1 }
     circular.self = circular
@@ -455,6 +517,16 @@ describe('WSyncWebdataServer 時間戳之存入與落檔', function() {
         '陣列有空位': new Array(2),
         'toJSON回傳undefined': { toJSON: () => undefined },
         'toJSON回傳NaN': { toJSON: () => NaN },
+        'toJSON回傳無效之Date': { toJSON: () => new Date(NaN) },
+        '陣列有索引以外之鍵': Object.assign([1], { x: 1 }),
+        '陣列有不可列舉之索引以外之鍵': hidden([1], 'x'),
+        '陣列有Symbol鍵': Object.assign([1], { [Symbol('x')]: 1 }),
+        '物件有Symbol鍵': { a: 1, [Symbol('x')]: 1 },
+        '類別實例有Symbol鍵': Object.assign(new Rev(1), { [Symbol('x')]: 1 }),
+        '巢狀之陣列有索引以外之鍵': { a: [Object.assign([1], { x: 1 })] },
+        '巢狀之物件有Symbol鍵': [{ a: { [Symbol('x')]: 1 } }],
+        'toJSON回傳有索引以外之鍵之陣列': { toJSON: () => Object.assign([1], { x: 1 }) },
+        'toJSON回傳有Symbol鍵之物件': { toJSON: () => ({ [Symbol('x')]: 1 }) },
         'toJSON拋錯': {
             toJSON: () => {
                 throw new Error('boom')
@@ -517,6 +589,50 @@ describe('WSyncWebdataServer 時間戳之存入與落檔', function() {
         })
 
     }
+
+    it('J3b 傳入之時間戳物件本身有Symbol鍵: 該鍵於寫檔後消失, 發error而整次不作用', async function() {
+        let { s, fp, of, read } = mk()
+        s.initTableTags({ A: 'a0' }, 'useInputOnly')
+        let input = { A: 'a1', [Symbol('x')]: 'x1' }
+        assert.equal(countRename(fp, () => {
+            s.setTableTags(input)
+            s.initTableTags(input, 'useInputOnly')
+        }), 0)
+        await fence()
+        assert.deepEqual(of('error').map((e) => [e.msg, e.err.message]), [
+            ['invalid tableTags for setTableTags', 'invalid tableTags: must be serializable to JSON without loss'],
+            ['invalid tableTags for initTableTags', 'invalid tableTags: must be serializable to JSON without loss'],
+        ])
+        assert.deepEqual(s.getTableTags(), { A: 'a0' })
+        assert.equal(read(), '{"A":"a0"}')
+    })
+
+    it('J4 存取器於一次存入只讀取一次, 不論位於哪一層; 存入者為該次所得之值', function() {
+        let n = 0
+        let next = () => {
+            n++
+            return n
+        }
+        let mkInput = () => ({
+            get A() {
+                return next()
+            },
+            B: {
+                get b() {
+                    return [next()]
+                },
+            },
+        })
+        let { s, read } = mk(null, { genTag: () => mkInput().B })
+        s.setTableTags(mkInput())
+        assert.equal(read(), '{"A":1,"B":{"b":[2]}}')
+        s.initTableTags(mkInput(), 'useInputOnly')
+        assert.equal(read(), '{"A":3,"B":{"b":[4]}}')
+        s.updateTableTag('C')
+        s.writeTableTags()
+        assert.equal(read(), '{"A":3,"B":{"b":[4]},"C":{"b":[5]}}')
+        assert.equal(n, 5)
+    })
 
     it('J2b genTag回傳之物件讀取即拋錯: 發一則error(err為拋出之值), 該表維持原時間戳', async function() {
         let boom = new Error('boom')

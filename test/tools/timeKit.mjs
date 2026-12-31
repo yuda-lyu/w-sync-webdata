@@ -1,4 +1,4 @@
-//timeKit.mjs: 計時器相關函數之測試工具, 規則見sgud/rule/rulebook.md之R-TRACE-01
+//timeKit.mjs: 計時器相關函數之測試工具, 規則見sgud/rule/rulebook_test.md之R-TRACE-01
 //  traceRec: 觀察回調(opt.onTrace)之紀錄器, 測試以「等第N個事件」為同步點並對事件內容斷言, 不以固定等待後檢查(負載下計時器與其回呼之時差不定)
 //  useFakeClock: 假時鐘, 「延遲多久才觸發」本身即規格者(防抖之等待、節流之窗口、逾時門檻)用之, 時間只由advance推進
 import { mock } from 'node:test'

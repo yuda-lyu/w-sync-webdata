@@ -1,5 +1,6 @@
 import fs from 'fs'
 import get from 'lodash-es/get.js'
+import cloneDeepWith from 'lodash-es/cloneDeepWith.js'
 import cloneData from 'wsemi/src/cloneData.mjs'
 import now2str from 'wsemi/src/now2str.mjs'
 import genID from 'wsemi/src/genID.mjs'
@@ -14,6 +15,7 @@ import isestr from 'wsemi/src/isestr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import iseobj from 'wsemi/src/iseobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import isDate from 'wsemi/src/isDate.mjs'
 import isCallbackFun from 'wsemi/src/isCallbackFun.mjs'
 import j2o from 'wsemi/src/j2o.mjs'
 import o2j from 'wsemi/src/o2j.mjs'
@@ -24,6 +26,12 @@ import genEmit from './genEmit.mjs'
 let MODES = ['useInputFirst', 'useStorageFirst', 'useInputOnly', 'useStorageOnly']
 
 
+//MS_WAIT, 合併窗口之毫秒數: 最後一次更新之後逾此時間未再更新者寫檔並推播
+//MS_LIMIT, 持續更新時之上限毫秒數: 自第一筆尚未推播之更新起已達此時間者, 於該次更新當下即寫檔並推播
+let MS_WAIT = 200
+let MS_LIMIT = 1000
+
+
 //ERRNO_BY_PRECHECK, wsemi之fsWriteTextAtomic於前置檢查失敗時只回說明字串(無errno), 此為其對應之等價errno: 上層資料夾不存在為ENOENT, 目標不是檔案(資料夾等)為EISDIR
 let ERRNO_BY_PRECHECK = new Map([
     ['invalid fp: must be in an existing folder', 'ENOENT'],
@@ -31,18 +39,38 @@ let ERRNO_BY_PRECHECK = new Map([
 ])
 
 
-//isJsonValue, 是否為可以JSON表示之時間戳: 轉為JSON後內容不改變亦不消失; 有toJSON者(例如Date)以其結果判定, 陣列與物件之各層內容皆同一判定
-//  不可者: undefined、函數、Symbol、BigInt、非有限數字、無效之Date(成為null)、循環參照、轉換即拋錯者, 以及內容於轉換後消失之物件(Promise、Map、Set、RegExp、Error等)
+//hasToJSON, v轉為JSON時是否以其toJSON之結果為準(原始值中只有BigInt會取用toJSON)
+function hasToJSON(v) {
+    return (typeof v === 'bigint' || Object(v) === v) && isfun(v.toJSON)
+}
+
+
+//hasLostKey, v是否有轉為JSON時會消失之鍵: 陣列為索引以外之自有鍵(含Symbol鍵與不可列舉者; 有空位者亦為是, 其轉為JSON後成為null), 物件為可列舉之Symbol鍵
+//  物件之不可列舉鍵為其內部資料, 不屬時間戳之內容, 不計
+function hasLostKey(v) {
+    if (Array.isArray(v)) {
+        return Reflect.ownKeys(v).length !== v.length + 1 //各索引與length
+    }
+    if (isobj(v)) {
+        return Object.getOwnPropertySymbols(v).some((k) => Object.prototype.propertyIsEnumerable.call(v, k))
+    }
+    return false
+}
+
+
+//isJsonValue, 是否為可以JSON表示之時間戳: 轉為JSON後內容不改變亦不消失; 有toJSON者(例如Date)以其結果判定(結果為null者亦可, 無效之Date除外), 陣列與物件之各層內容皆同一判定
+//  不可者: undefined、函數、Symbol、BigInt、非有限數字與無效之Date(成為null)、循環參照、轉換即拋錯者, 內容於轉換後消失之物件(Promise、Map、Set、RegExp、Error等), 以及有轉換後會消失之鍵者(見hasLostKey)
 //  時間戳會寫入檔案並推播至前端, 改變或消失者使重啟後與前端所得皆不同於記憶體, 而JSON.stringify對此多不報錯
 function isJsonValue(v) {
     try {
         JSON.stringify(v, function(key, value) {
             let b = false
             if (value === null) {
-                b = this[key] === null //原值不是null者, 其內容已消失
+                let ori = this[key] //原值不是null而沒有toJSON者(例如NaN), 以及無效之Date, 其內容已消失
+                b = ori === null || (hasToJSON(ori) && !(isDate(ori, { onlyCheckDateObject: true }) && !isDate(ori)))
             }
             else if (typeof value === 'object') {
-                b = Array.isArray(value) || isobj(value)
+                b = (Array.isArray(value) || isobj(value)) && !hasLostKey(value)
             }
             else {
                 b = typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value)
@@ -60,6 +88,25 @@ function isJsonValue(v) {
 }
 
 
+//copyJsonValue, 複製v後回傳, v內有不可以JSON表示者以msg拋錯, 讀取其內容即拋錯者拋出該錯誤; getValues由複本取出須判定之各值
+//  陣列索引以外之鍵於複製後即不存在, 故於複製當下就原物件判定; 各屬性只讀取一次, 有toJSON之物件以其結果判定而不看其內部
+function copyJsonValue(v, getValues, msg) {
+    let r = cloneData(cloneDeepWith({ v }, (x) => {
+        if (hasToJSON(x) || (!Array.isArray(x) && !isobj(x))) {
+            return x //交由cloneData複製
+        }
+        if (hasLostKey(x)) {
+            throw new Error(msg)
+        }
+        return undefined
+    }).v)
+    if (!getValues(r).every((x) => isJsonValue(x))) {
+        throw new Error(msg)
+    }
+    return r
+}
+
+
 /**
  * 伺服器端之資料同步器
  *
@@ -70,7 +117,7 @@ function isJsonValue(v) {
  * @param {Function} [opt.genTag=()=>'{random string}'] 輸入產生不重複識別碼函數，須同步回傳可以JSON表示之值(建議為字串；條件見updateTableTag)，預設()=>'{random string}'
  * @param {Boolean} [opt.logDetail=false] 輸入診斷輸出是否還原為遮罩後之完整細節，只有布林true才生效，預設false(只輸出固定標籤與安全摘要)
  * @param {Function} [opt.funLog=null] 輸入診斷輸出函數，格式為(label, safe, detail)=>{}，給予時診斷輸出只交給它而不寫console，label為固定標籤，safe為只含errType與errCode之摘要，detail為遮罩後之完整細節(含錯誤訊息、檔案路徑與輸入值，供使用端遮罩或轉送)；其拋錯與回傳promise之reject皆被吞下，預設null。opt.debug為true時之選項警告亦交給它，形狀為(msg, { fn, reason, key })而無第三引數，msg為固定詞彙；兩者以第二引數有無reason分辨(診斷摘要只有errType、errCode)
- * @param {Function} [opt.onTrace=null] 輸入觀察回調函數，於內部事件發生當下同步呼叫，傳入一個凍結之事件物件{ type, ... }，供測試以事件(而非等待時間)同步與診斷；type為'queued'時為updateTableTag已接受並排入合併佇列(含tableName)，'flush'時為合併窗口屆滿而即將寫檔並發出changeTableTags(含dropped為被合併之較早更新數，無被合併者為0)；回調不帶接收者呼叫，其拋錯與回傳值皆忽略，不影響同步器；clearSync之後不再呼叫，預設null
+ * @param {Function} [opt.onTrace=null] 輸入觀察回調函數，於內部事件發生當下同步呼叫，傳入一個凍結之事件物件{ type, ... }，供測試以事件(而非等待時間)同步與診斷；type為'queued'時為updateTableTag已接受並排入合併佇列(含tableName)，'flush'時為合併窗口屆滿，或自第一筆尚未推播之更新起已達1秒，而即將寫檔並發出changeTableTags(含dropped為被合併之較早更新數，無被合併者為0)；回調不帶接收者呼叫，其拋錯與回傳值皆忽略，不影響同步器；clearSync之後不再呼叫，預設null
  * @returns {Object} 回傳後端資料同步物件，可監聽事件changeTableTags、error，可使用函數readTableTags、writeTableTags、initTableTags、setTableTags、getTableTags、updateTableTag、clearSync。監聽器須為同步函數，其同步拋錯時轉為error事件通知，本套件自發之error若無監聽者則改經wsemi之getDiag輸出(預設為console.error，只含固定標籤與錯誤類型、錯誤代碼之安全摘要，不含錯誤訊息、檔案路徑與輸入值；完整內容須以opt.logDetail或opt.funLog取得)，不會使行程崩潰。同一事件物件只能建立一個本同步器，重建前須先呼叫clearSync；上層掛於ORM等外部物件之監聽須由上層自行移除
  * @example
  *
@@ -412,6 +459,13 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
         return readTableTagsCore().tableTags
     }
 
+    //learnKnown, 寫檔失敗(含序列化失敗)時, 尚不知檔案內容者(未讀檔即寫入, 或先前讀取失敗)以此時之內容為準: 此次寫入原即要取代它, 釋放時內容仍相同者可重試
+    let learnKnown = () => {
+        if (known === undefined) {
+            known = peekFile()
+        }
+    }
+
     //writeTableTagsCore, 將記憶體之時間戳寫入檔案, 回傳錯誤或null; 序列化失敗(例如時間戳之toJSON於此時才拋錯)時不寫檔, 以免截空既有檔案
     let writeTableTagsCore = () => {
 
@@ -432,6 +486,7 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
             },
         })
         if (get(r, 'state') !== 'success') {
+            learnKnown()
             let msg = `can not serialize tableTags: ${get(r, 'msg')}`
             return hasCause ? new Error(msg, { cause }) : new Error(msg)
         }
@@ -451,11 +506,7 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
             },
         })
         if (w.error !== undefined) {
-
-            //known, 尚不知檔案內容者(未讀檔即寫入, 或先前讀取失敗)以此時之內容為準: 此次寫入原即要取代它, 釋放時內容仍相同者可重試
-            if (known === undefined) {
-                known = peekFile()
-            }
+            learnKnown()
 
             //wsemi對前置檢查(上層資料夾不存在、目標不是檔案)之失敗只回說明字串而無errno, 對應至等價之errno, 使預設輸出之安全摘要(errCode)與就地寫入時相同
             let why = w.error instanceof Error ? w.error.message : String(w.error)
@@ -498,11 +549,7 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
     //copyTableTags, 取得傳入之各表時間戳物件之副本(一般物件, 只含自有屬性); 讀取其內容即拋錯、或有任一表之時間戳無法以JSON表示者, 發出error事件並回傳null
     let copyTableTags = (tableTags, nameFun) => {
         try {
-            let r = { ...cloneData(tableTags) }
-            if (!Object.values(r).every((v) => isJsonValue(v))) {
-                throw new Error('invalid tableTags: must be serializable to JSON without loss')
-            }
-            return r
+            return copyJsonValue({ ...tableTags }, (r) => Object.values(r), 'invalid tableTags: must be serializable to JSON without loss')
         }
         catch (err) {
             eeEmit('error', {
@@ -634,8 +681,12 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
         return cloneData(nowTableTags)
     }
 
-    //updateTableTagFlush, 合併窗口屆滿時之寫檔與推播, 推播為nowTableTags當下之副本(監聽器修改它不影響內部狀態與檔案); 釋放時clearSync已呼叫debounce之cancel丟棄未執行之任務, 故釋放後不會屆滿執行(此函數同步執行, 無跨釋放之未完成部分)
+    //waiting, 尚未推播之更新{ t: 其第一筆之時刻, n: 筆數 }, 沒有者為null
+    let waiting = null
+
+    //updateTableTagFlush, 合併窗口屆滿或達上限時之寫檔與推播, 推播為nowTableTags當下之副本(監聽器修改它不影響內部狀態與檔案); 釋放時clearSync已呼叫debounce之cancel丟棄未執行之任務, 故釋放後不會屆滿執行(此函數同步執行, 無跨釋放之未完成部分)
     let updateTableTagFlush = () => {
+        waiting = null
 
         //writeTableTags
         writeTableTags()
@@ -645,21 +696,37 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
 
     }
 
-    //updateTableTagCore, 避免大量更新時造成大量推播, 通過wsemi之debounce合併(每10ms偵測, 於超過200ms未有更新時執行最後一筆任務); 持續有更新且間隔皆小於200ms時推播會延至更新停止後(無上限); clearSync時呼叫其cancel立即停止偵測計時器並丟棄未執行之任務
+    //updateTableTagCore, 避免大量更新時造成大量推播, 通過wsemi之debounce合併(每10ms偵測, 於超過200ms未有更新時執行最後一筆任務); 持續有更新而間隔皆小於200ms者其窗口不屆滿, 由flushOverdue於達上限時執行; clearSync時呼叫其cancel立即停止偵測計時器並丟棄未執行之任務
     let optDebounce = {}
     if (trace) {
         optDebounce.onTrace = (e) => {
             if (e.type === 'run') {
+                waiting = null //先清除, 使回調內再更新者重新起算, 不因已達上限而於回調內再次執行
                 trace('flush', { dropped: e.dropped })
             }
         }
     }
-    let updateTableTagCore = debounce(200, optDebounce)
+    let updateTableTagCore = debounce(MS_WAIT, optDebounce)
+
+    //flushOverdue, 自第一筆尚未推播之更新起已達上限者, 取消合併佇列內待執行之任務而立即寫檔與推播; 與窗口屆滿者相同, 先通知觀察回調, 回調內再更新者一併含於此次
+    //  以差值之絕對值判斷: 系統時鐘倒退達上限者亦執行, 否則倒退期間又無上限
+    let flushOverdue = () => {
+        if (waiting === null || Math.abs(Date.now() - waiting.t) < MS_LIMIT) {
+            return
+        }
+        let dropped = waiting.n - 1
+        waiting = null
+        if (trace) {
+            trace('flush', { dropped })
+        }
+        updateTableTagCore.cancel()
+        updateTableTagFlush()
+    }
 
     /**
-     * 更新指定資料表之時間戳，當資料表更新時需調用此函數，約200ms內之多次更新合併為一次寫檔與推播(以每10ms偵測，於超過200ms未有更新時執行)；持續有更新且間隔皆小於200ms時，推播會延至更新停止後
+     * 更新指定資料表之時間戳，當資料表更新時需調用此函數，約200ms內之多次更新合併為一次寫檔與推播(以每10ms偵測，於超過200ms未有更新時執行)；持續有更新且間隔皆小於200ms者，自第一筆尚未推播之更新起已達1秒時，於該次更新當下即寫檔並推播(內容為當下之全部時間戳)，其後重新起算
      *
-     * 時間戳由opt.genTag產生，複製後存入，須為可以JSON表示之值：null、布林值、有限數字、字串、有toJSON且其結果合於此條件者(例如有效之Date)，以及內容皆合於此條件之陣列與物件。其餘(undefined、函數、Symbol、BigInt、NaN、Infinity、Promise、Map等，轉為JSON後會改變或消失者，或讀取其內容即拋錯者)發出error事件(含tableName)且不作用：該表維持原時間戳，不寫檔亦不推播
+     * 時間戳由opt.genTag產生，複製後存入，須為可以JSON表示之值：null、布林值、有限數字、字串、有toJSON且其結果合於此條件者(例如有效之Date；結果為null者存為null)，以及內容皆合於此條件之陣列與物件。其餘(undefined、函數、Symbol、BigInt、NaN、Infinity、無效之Date、Promise、Map、索引以外另有鍵之陣列、有Symbol鍵之物件等，轉為JSON後會改變或消失者，或讀取其內容即拋錯者)發出error事件(含tableName)且不作用：該表維持原時間戳，不寫檔亦不推播
      *
      * @memberof WSyncWebdataServer
      * @param {String} tableName 輸入欲更新指定資料表名稱字串，非有效字串時發出error事件且不作用
@@ -696,10 +763,7 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
 
         //check, 複製後才作為內部狀態, 與genTag所持之物件互不影響; 無法複製或無法以JSON表示者不作用
         try {
-            tag = cloneData(tag)
-            if (!isJsonValue(tag)) {
-                throw new Error('invalid opt.genTag: must return a value serializable to JSON without loss')
-            }
+            tag = copyJsonValue(tag, (r) => [r], 'invalid opt.genTag: must return a value serializable to JSON without loss')
         }
         catch (err) {
             eeEmit('error', {
@@ -714,6 +778,12 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
         nowTableTags[tableName] = tag
         isDirty = true
 
+        //waiting
+        if (waiting === null) {
+            waiting = { t: Date.now(), n: 0 }
+        }
+        waiting.n++
+
         //updateTableTagCore
         updateTableTagCore(updateTableTagFlush)
 
@@ -721,6 +791,9 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
         if (trace) {
             trace('queued', { tableName })
         }
+
+        //flushOverdue
+        flushOverdue()
 
     }
 
@@ -771,6 +844,7 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
 
         //isCleared, 之後各寫入類函數皆不作用, 事件亦不再派發
         isCleared = true
+        waiting = null
         clearEmit()
 
         //cancel, 立即停止合併窗口之偵測計時器並丟棄未執行之合併任務(其待寫之時間戳已於上方落檔); 不中止已開始執行之任務, 其為同步執行故無此情形

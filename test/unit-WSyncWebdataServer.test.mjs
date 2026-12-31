@@ -67,7 +67,12 @@ let mkServer = (opt = {}) => {
             nt++
             return `t${nt}`
         }),
-        onTrace: tr.on,
+        onTrace: (e) => {
+            tr.on(e)
+            if (opt.onTrace) {
+                opt.onTrace(e)
+            }
+        },
     })
     let evs = []
     s.on('changeTableTags', (msg) => {
@@ -124,7 +129,7 @@ describe('WSyncWebdataServer', function() {
     })
 
     it('S1b 合併窗口以最後一次更新起算, 屆滿前不寫檔不推播, 屆滿後只推播一次(假時鐘)', async function() {
-        //規格: 200ms內之多次更新合併為一次寫檔與推播, 持續更新時推播延至更新停止後; wsemi之debounce每10ms偵測, 故屆滿後至多再10ms內觸發
+        //規格: 200ms內之多次更新合併為一次寫檔與推播(持續更新之上限見S29各案); wsemi之debounce每10ms偵測, 故屆滿後至多再10ms內觸發
         let clock = useFakeClock(0)
         try {
             let { s, of, read, tr } = mkServer()
@@ -629,6 +634,225 @@ describe('WSyncWebdataServer', function() {
         await fence()
         assert.strict.deepEqual(seen, [])
         assert.strict.deepEqual(tr.types(), ['queued', 'flush'])
+    })
+
+    it('S30 達上限而執行者, 偵測計時器當下即取消, 只餘派發計時器; 其後釋放者不留計時器', async function() {
+        //以真實計時器量測作用中之計時器數; 以改寫Date.now使第2次更新距第1次已達上限
+        let n0 = await baselineTimers()
+        let { s, tr, read } = mkServer()
+        s.initTableTags({ A: 'a0' }, 'useInputOnly')
+        s.updateTableTag('A')
+        assert.strict.equal(activeTimers(), n0 + 1) //偵測計時器
+        let now = Date.now
+        Date.now = () => now() + 1000
+        try {
+            s.updateTableTag('A')
+        }
+        finally {
+            Date.now = now
+        }
+        assert.strict.deepEqual(tr.types(), ['queued', 'queued', 'flush'])
+        assert.strict.deepEqual(read(), { A: 't2' })
+        assert.strict.equal(activeTimers(), n0 + 1) //派發計時器
+        s.clearSync()
+        assert.strict.equal(activeTimers(), n0)
+    })
+
+    describe('持續更新之上限(假時鐘)', function() {
+        //規格: 最後一次更新後約200ms寫檔並推播; 持續更新而窗口不屆滿者, 自第一筆尚未推播之更新起已達1秒時, 於該次更新當下即寫檔並推播當下之全部時間戳, 其後重新起算
+
+        let clock = null
+        let srvs = []
+
+        beforeEach(function() {
+            clock = useFakeClock(0)
+        })
+
+        afterEach(function() {
+            srvs.forEach((s) => s.clearSync())
+            srvs = []
+            clock.restore()
+        })
+
+        //mkTimed, 建立伺服端, pushes另記各次推播之時刻與內容
+        let mkTimed = (opt) => {
+            let r = mkServer(opt)
+            srvs.push(r.s)
+            let pushes = []
+            r.s.on('changeTableTags', (msg) => {
+                pushes.push({ t: Date.now(), msg: { ...msg } })
+            })
+            r.s.initTableTags({ A: 'a0' }, 'useInputOnly')
+            let flushes = () => r.tr.events.filter((e) => e.type === 'flush').map((e) => e.dropped)
+            return { ...r, pushes, flushes }
+        }
+
+        //updates, 每ms毫秒更新一次表A, 共n次
+        let updates = async (s, n, ms = 50) => {
+            for (let i = 0; i < n; i++) {
+                s.updateTableTag('A')
+                await clock.advance(ms)
+            }
+        }
+
+        it('S29 每50ms更新一次共5秒: 約每1秒推播一次, 內容為當下之全部時間戳, 最後一次等於最終狀態, 停止後不多推', async function() {
+            let { s, read, pushes, flushes } = mkTimed()
+            for (let i = 0; i < 100; i++) {
+                s.updateTableTag(i % 2 === 0 ? 'A' : 'B') //t=50*i
+                if (i === 20) {
+                    assert.strict.deepEqual(read(), { A: 't21', B: 't20' }) //於該次更新當下即寫檔
+                }
+                await clock.advance(50)
+            }
+            await clock.advance(300)
+            assert.strict.deepEqual(pushes.slice(0, 4).map((e) => e.t), [1001, 2051, 3101, 4151]) //1ms派發
+            assert.strict.deepEqual(pushes[0].msg, { A: 't21', B: 't20' })
+            assert.strict.equal(pushes.length, 5)
+            for (let i = 1; i < pushes.length; i++) {
+                assert.strict.equal(pushes[i].t - pushes[i - 1].t <= 1050, true, `push ${i} at ${pushes[i].t}`)
+            }
+            assert.strict.deepEqual(pushes[4].msg, { A: 't99', B: 't100' })
+            assert.strict.deepEqual(read(), { A: 't99', B: 't100' })
+            assert.strict.deepEqual(flushes(), [20, 20, 20, 20, 15]) //dropped為被合併之較早更新數
+            await clock.advance(3000)
+            assert.strict.equal(pushes.length, 5)
+        })
+
+        it('S29b 未滿1秒者不執行, 恰滿1秒者執行; 其後由下一筆更新重新起算', async function() {
+            let { s, flushes } = mkTimed()
+            let at = async (t) => {
+                await clock.advance(t - Date.now())
+                s.updateTableTag('A')
+            }
+            for (let t of [0, 190, 380, 570, 760, 950, 999]) {
+                await at(t)
+            }
+            assert.strict.deepEqual(flushes(), [])
+            await at(1000)
+            assert.strict.deepEqual(flushes(), [7])
+            for (let t of [1100, 1290, 1480, 1670, 1860, 2050, 2099]) {
+                await at(t)
+            }
+            assert.strict.deepEqual(flushes(), [7])
+            await at(2100)
+            assert.strict.deepEqual(flushes(), [7, 7])
+            await clock.advance(1000)
+            assert.strict.deepEqual(flushes(), [7, 7])
+        })
+
+        it('S29c 單次更新, 以及間隔逾200ms之更新: 各於最後一次更新後約200ms推播一次', async function() {
+            let { s, tr, pushes, flushes } = mkTimed()
+            await updates(s, 8, 300)
+            assert.strict.deepEqual(pushes.map((e) => e.t), [0, 1, 2, 3, 4, 5, 6, 7].map((i) => 300 * i + 211)) //每10ms偵測, 逾200ms者執行, 1ms派發
+            assert.strict.deepEqual(tr.types(), Array(8).fill(['queued', 'flush']).flat())
+            assert.strict.deepEqual(flushes(), Array(8).fill(0))
+        })
+
+        it('S29d 未傳onTrace時相同', async function() {
+            let fp = fpOf()
+            let s = new WSyncWebdataServer(w.evem(), { fpTableTags: fp, genTag: () => Date.now() })
+            srvs.push(s)
+            let ps = []
+            s.on('changeTableTags', (msg) => ps.push([Date.now(), msg.A]))
+            await updates(s, 21)
+            assert.strict.deepEqual(ps, [[1001, 1000]])
+            await clock.advance(1000)
+            assert.strict.equal(ps.length, 1)
+        })
+
+        it('S29e 達上限之推播, 於其監聽器內再更新: 重新起算而另行推播, 不於監聽器內執行', async function() {
+            let n = 0
+            let { s, pushes, flushes, read } = mkTimed()
+            s.on('changeTableTags', () => {
+                if (n < 3) {
+                    n++
+                    s.updateTableTag('C')
+                }
+            })
+            await updates(s, 21)
+            await clock.advance(2000)
+            assert.strict.deepEqual(pushes.map((e) => e.msg), [{ A: 't21' }, { A: 't21', C: 't22' }, { A: 't21', C: 't23' }, { A: 't21', C: 't24' }])
+            assert.strict.deepEqual(flushes(), [20, 0, 0, 0])
+            assert.strict.deepEqual(read(), { A: 't21', C: 't24' })
+        })
+
+        for (let [label, n, num] of [['達上限', 21, 20], ['窗口屆滿而距第一筆已逾1秒', 20, 19], ['窗口屆滿', 1, 0]]) {
+            it(`S29f 於onTrace之flush回調內再更新(${label}): 含於該次推播, 不另行推播`, async function() {
+                let { s, tr, pushes, flushes } = mkTimed({
+                    onTrace: (e) => {
+                        if (e.type === 'flush') {
+                            s.updateTableTag('C')
+                        }
+                    },
+                })
+                await updates(s, n)
+                await clock.advance(2000)
+                assert.strict.deepEqual(pushes.map((e) => e.msg), [{ A: `t${n}`, C: `t${n + 1}` }])
+                assert.strict.deepEqual(flushes(), [num])
+                assert.strict.deepEqual(tr.types(), [...Array(n).fill('queued'), 'flush', 'queued'])
+
+                //其後之更新重新起算
+                s.updateTableTag('A')
+                await clock.advance(199)
+                assert.strict.equal(pushes.length, 1)
+                await clock.advance(50)
+                assert.strict.equal(pushes.length, 2)
+            })
+        }
+
+        it('S29g 達上限之推播, 於其監聽器內釋放: 其後之更新不寫檔不推播, 不再通知觀察回調', async function() {
+            let { s, evs, tr, read } = mkTimed()
+            s.on('changeTableTags', () => s.clearSync())
+            await updates(s, 80)
+            await clock.advance(1000)
+            assert.strict.deepEqual(evs, [{ name: 'changeTableTags', msg: { A: 't21' } }])
+            assert.strict.deepEqual(read(), { A: 't21' })
+            assert.strict.deepEqual(tr.types(), [...Array(21).fill('queued'), 'flush'])
+        })
+
+        for (let type of ['queued', 'flush']) {
+            it(`S29h 達上限之該次更新, 於onTrace之${type}回調內釋放: 待寫之時間戳由clearSync落檔, 不推播, 不再通知觀察回調`, async function() {
+                let { s, evs, tr, read } = mkTimed({
+                    onTrace: (e) => {
+                        if (e.type === type && Date.now() >= 1000) {
+                            s.clearSync()
+                        }
+                    },
+                })
+                await updates(s, 80)
+                await clock.advance(1000)
+                assert.strict.deepEqual(evs, [])
+                assert.strict.deepEqual(read(), { A: 't21' })
+                assert.strict.deepEqual(tr.types(), type === 'queued' ? Array(21).fill('queued') : [...Array(21).fill('queued'), 'flush'])
+            })
+        }
+
+        it('S29i 系統時鐘倒退達1秒以上者即執行並重新起算, 其後仍約每1秒推播一次', async function() {
+            let { s, flushes } = mkTimed()
+            await updates(s, 6)
+            let now = Date.now
+            Date.now = () => now.call(Date) - 3600000
+            try {
+                await updates(s, 1)
+                assert.strict.deepEqual(flushes(), [6])
+                await updates(s, 42)
+                assert.strict.deepEqual(flushes(), [6, 20, 20])
+            }
+            finally {
+                Date.now = now
+            }
+        })
+
+        it('S29j 合併窗口為最後一次更新後逾200ms: 恰200ms之偵測不執行, 201ms者執行', async function() {
+            for (let [gap, t] of [[9, 210], [10, 220]]) { //自第1次更新起每10ms偵測
+                let t0 = Date.now()
+                let { s, pushes } = mkTimed()
+                await updates(s, 2, gap)
+                await clock.advance(1000)
+                assert.strict.deepEqual(pushes.map((e) => e.t - t0), [t + 1], `gap ${gap}`) //1ms派發
+            }
+        })
+
     })
 
 })

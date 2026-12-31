@@ -1,4 +1,4 @@
-//syncKit.mjs: 本套件事件同步型測試之共用工具, 規則見sgud/rule/rulebook.md之R-TRACE-01
+//syncKit.mjs: 本套件事件同步型測試之共用工具, 規則見sgud/rule/rulebook_test.md之R-TRACE-01
 //  fence: 排程次序柵欄, 以與被測物同一機制(wsemi之evEmitDelay, 1ms計時器)排入一個哨兵, 同為1ms之計時器依排入先後觸發, 故fence完成時先前已排程之事件皆已派發完畢; 用於「確認某事件不會再來」之否定斷言, 不依賴經過多少毫秒
 //  within: 防懸置上限, 以模組載入時保存之真實計時器計時(假時鐘下亦會觸發), 逾時reject; 只防懸置, 須遠大於正常耗時, 不可用來表達規格之時間要求
 import evEmitDelay from 'wsemi/src/evEmitDelay.mjs'

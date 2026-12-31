@@ -5,7 +5,7 @@ import { traceRec, useFakeClock } from './tools/timeKit.mjs'
 import { fence, within, activeTimers, baselineTimers, settleTimers } from './tools/syncKit.mjs'
 
 
-//前端setTableTags(重設本地時間戳)之語意, 規則見sgud/rule/rulebook.md之R15、R17
+//前端setTableTags(重設本地時間戳)之語意, 規則見sgud/rule/rulebook_client.md之R15、rulebook_input.md之R17
 //  規格R15: 重設時, 先前已提出之取資料請求(refreshTable)與已送出之輪詢(refreshTags)全部失效: 其回覆不提交、不發getData亦不報錯, 等待者照常結束(updateTableTags之promise仍resolve, afterUpdateTableTags照發); 重設後才提出者照常
 //    已送出之輪詢於重設當下即結束, 不論其處於等待回覆、等待各表或強制延遲, 其計時器一併清除, 其後之回覆、失敗與逾時皆不作用亦不報錯; 隨即再呼叫pollingTableTags者照常送出
 //  規格R17: 傳入之物件複製後才作為內部狀態, 同步器不改寫傳入之物件, 呼叫端其後之修改亦不影響同步器
@@ -100,6 +100,33 @@ describe('WSyncWebdataClient setTableTags', function() {
         await within(p, 'Q1c')
         await fence()
         assert.deepEqual(of('error'), [])
+    })
+
+    it('Q1e 取資料逾時, 而於觀察回調內或其error派發之前重設: 不報錯; 未重設者報錯一則', async function() {
+        for (let site of ['回調內', '派發前', '未重設']) {
+            for (let tag of ['v2', 'v3']) {
+                let r = mk({
+                    refreshTimeout: 5,
+                    onTrace: (e) => {
+                        r.tr.on(e)
+                        if (e.type === 'timeout' && site === '回調內') {
+                            r.c.setTableTags({ A: tag })
+                        }
+                    },
+                })
+                let { c, tr, of, peek } = r
+                c.setTableTags({ A: 'v1' })
+                let p = c.updateTableTags({ A: 'v2' })
+                await tr.wait((e) => e.type === 'timeout') //續行時該次計時器之回呼已執行完畢, 其error尚未派發
+                if (site === '派發前') {
+                    c.setTableTags({ A: tag })
+                }
+                await within(p, 'Q1e')
+                await fence()
+                assert.deepEqual(of('error').map((e) => [e.msg, e.err.message]), site === '未重設' ? [['can not get table data: A', 'refreshTable timeout[5ms]']] : [], `${site} ${tag}`)
+                assert.deepEqual(await peek(), { A: site === '未重設' ? 'v1' : tag })
+            }
+        }
     })
 
     it('Q1d 重設時各表進行中之等待上限計時器一併清除, 不再逾時', async function() {

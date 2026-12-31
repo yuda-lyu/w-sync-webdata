@@ -17,7 +17,7 @@ An operator for data synchronization between nodejs and browser.
 - 適用:伺服端把連續大量更新合併為一次 `changeTableTags` 事件;沒有推播時可呼叫 `pollingTableTags()` 查詢(無定時輪詢)
 - 不適用:需要套件自帶傳輸層;注入之通訊實體只作事件收發,推播與取資料須由使用端接線(推播可搭配 `w-conver-ws`;`w-conver-hapi` 沒有伺服端推播)
 - 不適用:需要含資料控制與同步之整合方案,請用 `w-serv-webdata`
-- 不適用:持續高頻更新下須即時推播(更新間隔持續小於約 200 毫秒時,推播延到更新停止後)
+- 不適用:持續高頻更新下須即時推播(更新間隔持續小於約 200 毫秒時,約每 1 秒推播一次)
 
 ## API 一覽
 <!-- wpt:api:start files=WSyncWebdataServer.mjs,WSyncWebdataClient.mjs -->
@@ -316,7 +316,16 @@ test()
 // ]
 ```
 
+伺服端 `updateTableTag` 會合併連續之更新:最後一次更新後約 200 毫秒,寫入時間戳檔一次並發出一次 `changeTableTags`。更新間隔持續小於 200 毫秒時,自第一筆尚未推播之更新起滿 1 秒,即於該次更新當下寫檔並推播,其後重新起算。每次推播之內容皆為當下之全部時間戳。
+
 ## Breaking changes
+
+### Later than 1.1.81: a limit on merging updates, timestamps JSON would change, retry after a failed serialization, timeouts at a reset (run js1982)
+* **Server `updateTableTag` writes and pushes at least about once per second while updates keep coming.** Updates are still merged, and the file is written and `changeTableTags` emitted about 200 ms after the last one. Before, with updates less than 200 ms apart, both waited until the updates stopped. Now, when 1 second has passed since the first update not yet pushed, the current update writes the file and emits `changeTableTags` at once (with all current timestamps), and the count starts again. The `flush` event of `opt.onTrace` is sent in both cases, with `dropped` as before. A single update, and updates more than 210 ms apart, behave as before. What to do: nothing, unless you relied on receiving one push only after a long run of updates.
+* **A server timestamp whose `toJSON()` returns `null`** is accepted and becomes `null` in the file, also inside an array or an object. Before, it was refused with an `error` event. `NaN`, `Infinity` and an invalid `Date` are still refused. What to do: nothing.
+* **Server timestamps with keys that JSON drops are refused**, with the same `error` events as the other values that JSON cannot represent: an array that has keys other than its indexes, and an object with an enumerable symbol key, at any depth. Before, they were accepted and the keys were lost in the file and in the push. Non-enumerable keys of an object are ignored, as before. What to do: put the content in the elements of the array, or under string keys of an object.
+* **A timestamp that fails only while the file is being written (a `toJSON` that throws at that time)** no longer prevents `clearSync()` from retrying: when the file still has the content found at the failure, `clearSync()` writes it. Before, this retry was skipped when the instance had not read the file. What to do: nothing.
+* **Client `refreshTable` timeout**: when `setTableTags` is called inside the `opt.onTrace` callback of the `timeout` event, the `error` event of that request is not emitted, as for a polling. Before, it was still emitted. What to do: nothing.
 
 ### Later than 1.1.80: timestamp values, failed writes, ending a polling by a reset (run sw1874)
 * **Server `setTableTags` and `initTableTags` merge by table name.** When both sides have the same table, the whole timestamp of the preferred side is taken. Before, timestamps that are objects or arrays were merged field by field, so fields of the replaced timestamp remained: `{ tabA: { a: 1 } }` followed by `setTableTags({ tabA: { b: 2 } })` gave `{ a: 1, b: 2 }`, it now gives `{ b: 2 }`. Only own properties of the passed object are taken (before, inherited ones too). For string and number timestamps the result, the file content and the key order are unchanged. What to do: pass the complete timestamp when it is an object or an array.

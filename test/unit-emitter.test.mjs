@@ -7,7 +7,7 @@ import WSyncWebdataServer from '../src/WSyncWebdataServer.mjs'
 import { fence, baselineTimers, settleTimers } from './tools/syncKit.mjs'
 
 
-//前後端傳入之通訊服務實體(事件物件)之判定, 規則見sgud/rule/rulebook.md之R16
+//前後端傳入之通訊服務實體(事件物件)之判定, 規則見sgud/rule/rulebook_input.md之R16
 //  規格R16: 具emit、on、off三個函數(含繼承而來)者原樣採用並回傳同一物件(前端以removeListener代off亦可); 不合者: 有自有可列舉鍵之物件拋錯, 其餘(未給、{}、非物件等)提示後改用新建之EventEmitter
 
 //fdTmp, 測試暫存資料夾(已列gitignore), 測完刪除

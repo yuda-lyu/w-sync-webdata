@@ -8,7 +8,7 @@ import { fence, within, baselineTimers, settleTimers } from './tools/syncKit.mjs
 import { mkFlakyTag } from './tools/tagKit.mjs'
 
 
-//診斷輸出測試(規則見sgud/rule/rulebook.md之R12, 排程第158項): 本套件自發之error於無error監聽者時, console預設只出固定標籤與安全摘要({errType, errCode}),
+//診斷輸出測試(規則見sgud/rule/rulebook_diag.md之R12, 排程第158項): 本套件自發之error於無error監聽者時, console預設只出固定標籤與安全摘要({errType, errCode}),
 //不含錯誤訊息、表名、時間戳與被拒收之輸入值; opt.logDetail===true還原遮罩後之細節; opt.funLog(label, safe, detail)取代console
 //各站點之輸入皆夾帶哨兵字串SENT, 斷言預設輸出之全文不含SENT, 且logDetail與funLog之細節含SENT(細節可取)
 
