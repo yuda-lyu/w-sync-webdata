@@ -34,13 +34,6 @@ let MS_WAIT = 200
 let MS_LIMIT = 1000
 
 
-//ERRNO_BY_PRECHECK, wsemi之fsWriteTextAtomic於前置檢查失敗時只回說明字串(無errno), 此為其對應之等價errno: 上層資料夾不存在為ENOENT, 目標不是檔案(資料夾等)為EISDIR
-let ERRNO_BY_PRECHECK = new Map([
-    ['invalid fp: must be in an existing folder', 'ENOENT'],
-    ['invalid fp: must be a file or not exist', 'EISDIR'],
-])
-
-
 //hasToJSON, v轉為JSON時是否以其toJSON之結果為準(原始值中只有BigInt會取用toJSON)
 function hasToJSON(v) {
     return (typeof v === 'bigint' || Object(v) === v) && isfun(v.toJSON)
@@ -524,9 +517,9 @@ function WSyncWebdataServer(instWConverServer, opt = {}) {
         if (w.error !== undefined) {
             learnKnown()
 
-            //wsemi對前置檢查(上層資料夾不存在、目標不是檔案)之失敗只回說明字串而無errno, 對應至等價之errno, 使預設輸出之安全摘要(errCode)與就地寫入時相同
+            //失敗為帶code之Error(ENOENT、EISDIR等, 使預設輸出之安全摘要errCode與就地寫入時相同); 只有所給之字面不是檔案路徑者為說明字串, 無errno
             let why = w.error instanceof Error ? w.error.message : String(w.error)
-            let code = w.error instanceof Error ? w.error.code : ERRNO_BY_PRECHECK.get(why)
+            let code = w.error instanceof Error ? w.error.code : undefined
             return genErr(`can not write tableTags: ${why}`, wHasCause, wCause, code)
         }
         known = r.msg

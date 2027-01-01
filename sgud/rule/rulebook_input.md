@@ -20,7 +20,7 @@
 - 規則:
   1. 先以 `o2j(…, false, { returnWithStateAndMsg: true, funLog })` 序列化,失敗不寫檔、不清待寫旗標、發 error(其 `err.message` 為固定詞彙、原因接於 `err.cause`,見 R13);**寫檔之前先置待寫旗標 `isDirty`,寫入成功才清除**(2026-12-30 sw1874):不論由 `updateTableTag`、`initTableTags`、`setTableTags` 或 `writeTableTags` 起之寫檔,失敗者皆由下次更新或 `clearSync` 重試;重試仍失敗者再發一則 error.
   2. **寫檔一律經 wsemi `fsWriteTextAtomic`(同夾暫存檔＋改名取代,2026-12-22 sy1001)**,不得就地 `fs.writeFileSync`:寫到一半中斷時舊檔位元組不變、不留半截檔、不留暫存殘檔.選項 `createParent: false`(上層資料夾不存在時失敗,不自動建立,與就地寫入相同)、`retries: 1`(Windows 目標被他行程開著時改名 `EPERM`,至多重試 1 次,**單次呼叫阻塞上限約 100ms**,實測 64~98ms〔`retries: 1` 名目 50ms〕,改名恰 2 次);檢查回傳之 `error`(不靠拋錯),失敗時回傳錯誤、`isDirty` 維持,由下次更新或 `clearSync` 重試.序列化後之內容與先前逐字相同(時間戳檔格式不變).
-  3. 寫入失敗之 `err.message` 為固定詞彙 `can not write tableTags: <wsemi 之原因詞>`(如 `operation failed (code EPERM)`),不含原生訊息與路徑;原生錯誤(含路徑)經 wsemi 之 `funLog` 取回、接為 `err.cause`(同 R13 規則 2),`err.code` 複製於其上(wsemi 前置檢查失敗只回說明字串而無 errno,以 `ERRNO_BY_PRECHECK` 對應 `ENOENT`〔上層資料夾不存在〕、`EISDIR`〔目標非一般檔〕,與 wsemi 訊息用語相耦合,升版時重驗).
+  3. 寫入失敗之 `err.message` 為固定詞彙 `can not write tableTags: <wsemi 之原因詞>`(如 `operation failed (code EPERM)`),不含原生訊息與路徑;原生錯誤(含路徑)經 wsemi 之 `funLog` 取回、接為 `err.cause`(同 R13 規則 2),`err.code` 複製於其上(wsemi 於上層資料夾不存在、目標非一般檔時亦回帶 `code` 之 Error,如 `ENOENT`、`EISDIR`;只有所給之字面不是檔案路徑者回說明字串而無 errno,`err.code` 不存在).
   4. **`clearSync` 落檔之條件(2026-12-30 sw1874)**:有待寫者,於檔案不存在,或其內容(原文逐字)仍等於本實體所知之內容 `known` 時才寫;其餘(他實體已改寫、讀取失敗而無法判斷)不覆寫.`known` 之來源:
 
      | 情形 | `known` |

@@ -49,7 +49,6 @@
 - 伺服端 S10/S18、S21、S11~S14、S16 與前端 C2(第二案)以外之否定窗仍用 `sleep`(A 類).
 - 監聽器(如 `getData`)拋錯且未掛 error 監聽者、或 error 監聽器自身拋錯時,拋出值仍由 wsemi `evEmit` 原樣寫 `console.error`(R12 站點 5,待 wsemi 修正);`pollingTableTags catch` 站點(`eeEmit('error'` 之 `pollingTableTags catch`)無公開入口可觸發,僅由站點同經 `deliver` 與靜態盤點覆蓋.
 - w-serv-webdata(唯一直接依賴者)建立本套件時未傳 `opt`,其 `logDetail`/`funLog` 未轉送(見 E23 下游).
-- 寫入失敗之錯誤碼對照 `ERRNO_BY_PRECHECK` 與 wsemi `fsWriteTextAtomic` 之前置檢查訊息字樣耦合(該函式之前置檢查失敗不帶 errno);wsemi 改字樣時須同步(R8 規則 2).
 - `fsWriteTextAtomic` 與 `j2o` 之 `funLog` 細節為原生錯誤(`SyntaxError` 可含內容片段),本套件原樣接為 `err.cause`,僅 `err.cause` 與細節出口可見,預設輸出不讀(R13 規則 3、規則帳本 §2).
 - `opt` 為非一般物件(陣列、類別實例)時:前端各鍵視同未給(含 `onTrace`、`funLog`),伺服端 `fpTableTags` 拋 `invalid opt: must be a readable object`(規則帳本 §2、R14).
 - w-serv-webdata 兩端先以「至少一個自有可列舉鍵」判定事件物件,方法全在原型上之類別實例經該套件使用時仍受其限(`sgud/feedback/feedback.md` 之 #7,須該套件配合).
@@ -57,4 +56,5 @@
 ## 最近一次驗證/發布
 
 - 發布:本輪無(`package.json` 版本 1.1.82,不改 version;本輪之變更列於 README「Later than 1.1.82」).
+- 驗證(2027-01-02,晚於 1.1.83,wsemi 1.9.137):移除以訊息字串反查錯誤碼之對照表(wsemi 之寫檔失敗已帶 `code`,行為不變);`npm test` 591 passing、0 failing.
 - 驗證(2027-01-01,pm2096,wsemi 1.9.136):伺服端相關之 8 個測試檔(`unit-serverCwd`、`unit-serverOpt`、`unit-serverFile`、`unit-serverTags`、`unit-WSyncWebdataServer`、`unit-diag`、`unit-emitter`、`syncdata`)逐案執行 411 案全過(未經 mocha);eslint 0 error.`npm test` 全套(2027-01-02,wsemi 1.9.137):591 passing、0 failing;改動行之機械變異 28 項殺 27,餘 1 項等價(傳入值即函數參數之預設值).
