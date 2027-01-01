@@ -33,6 +33,8 @@
 
 ## 4. 測試與驗收對應
 
+- 2027-01-01(pm2096)新增:`test/unit-serverCwd.test.mjs`(H1~H6,共 18 案)與其子行程工具 `test/tools/cwdProbe.mjs`,並改寫 `test/unit-serverOpt.test.mjs` P5 之兩案;對應見 R22 之「測試」欄.鑑別力見 `sgud/state/state.md`.
+
 - 2026-12-31(js1982)新增:`test/unit-WSyncWebdataServer.test.mjs` 之 S29~S29j(持續更新之上限,假時鐘)、S30,`test/unit-serverTags.test.mjs` 之 W3~W3d、J3b、J4 與 J1~J3 清單之增列,`test/unit-resetTags.test.mjs` 之 Q1e;對應見 R8、R15、R19、R21 之「測試」欄.鑑別力見 `sgud/state/state.md`.
 
 - 2026-12-30(sw1874)新增:`test/unit-serverTags.test.mjs`、`test/unit-clientTags.test.mjs`、`test/tools/fileKit.mjs`(讀寫失敗之注入,由 `unit-serverFile` 抽出)、`test/tools/tagKit.mjs`,並於 `test/unit-resetTags.test.mjs` 增 Q9~Q9g、擴充 Q8;對應見 R8、R9、R15、R17、R19、R20 之「測試」欄.鑑別力見 `sgud/state/state.md`.

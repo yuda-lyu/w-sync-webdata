@@ -2,7 +2,7 @@
 
 本檔記當前已開發功能之最新狀態:做到哪裡、對應之規則帳本條目與測試檔、已知缺口與待辦、最近一次驗證或發布之版本.只記現況、不寫過程(過程寫入 `sgud/exp/experience.md`).
 
-更新日期:2026-12-31(js1982:合併推播之上限、JSON 會丟棄之鍵、序列化失敗後之重試、逾時與重設修正輪結束時).歷輪結論與其驗證紀錄(2026-12-30 以前)已逐字搬至 `sgud/state/state_rounds_20261222.md`.
+更新日期:2027-01-01(pm2096:時間戳檔之路徑於建構當下定案).歷輪結論與其驗證紀錄(2026-12-31 以前)已逐字搬至 `sgud/state/state_rounds_20261222.md`.
 
 ## 功能與規則對應
 
@@ -33,13 +33,14 @@
 | `toJSON` 結果為 `null` 者照收;JSON 會丟棄之鍵(陣列索引以外之鍵、可列舉之 Symbol 鍵)發 error 且不作用 | 完成(2026-12-31,js1982) | R19 | `test/unit-serverTags.test.mjs` J1~J4 |
 | 前端 `refreshTable` 逾時之 `error` 於派發當下重查請求是否仍有效 | 完成(2026-12-31,js1982) | R15 | `test/unit-resetTags.test.mjs` Q1e |
 | 前端 `setTableTags` 使已送出之輪詢當下結束(計時器一併清除),隨即可再輪詢 | 完成(2026-12-30,sw1874) | R9、R15 | `test/unit-resetTags.test.mjs` Q8、Q9~Q9g |
+| 伺服端時間戳檔之路徑(`opt.fpTableTags`,含預設者)於建構當下依當時之工作目錄定案,其後切換工作目錄不影響所讀寫之檔 | 完成(2027-01-01,pm2096;晚於 1.1.82 之版本起生效) | R22、R6、R8 | `test/unit-serverCwd.test.mjs`、`test/unit-serverOpt.test.mjs` P5 |
 
-## 本輪(js1982,2026-12-31,外審發現之修正)結論
+## 本輪(pm2096 2027-01-01,時間戳檔之路徑於建構當下定案)結論
 
-- 兩件外審與排程一項(合併推播之上限)共六條:修五條,一條只改帳本敘述(事件物件之函數為同步 generator 者照收,R16).改前皆已重現.
-- 對外變更見 README〈Breaking changes〉「Later than 1.1.81」與規則帳本 §3 之 2026-12-31 條.
-- 鑑別力:現行測試指向修前之 `src`,三個受影響之測試檔 33 紅/186 過(紅者皆為本輪新增之案;其後另加對照案 S29j);7 項逐項改回皆有案轉紅.
-- 變異驗證(對修前 `src` 之改動行產生 139 項,未抽樣):殺 137,存活 2 項皆等價(`hasLostKey` 到不了之末行、`copyJsonValue` 之多餘條件,後者已簡化並另驗 11 項皆殺);`waiting` 之四處清除與絕對值判斷以人工逐一拿掉,皆有案轉紅.
+- 收路徑之對外入口只有伺服端 `opt.fpTableTags` 一個,其使用處 3 處(`existsSync`、`readFileSync`、`fsWriteTextAtomic`)皆已套;其餘入口不收路徑(站點全集見 R22).
+- 對外變更見 README〈Breaking changes〉「Later than 1.1.82」與規則帳本 §3 之 2027-01-01 條.
+- 鑑別力:`test/unit-serverCwd.test.mjs` 18 案指向修前之 `src` 為 15 紅/3 過(過者為對照:絕對路徑、字面不合、建構後才可寫).
+- 不切換工作目錄者,以 67 種路徑寫法新舊對拍 0 處不同(可能落在磁碟根者以只記錄之替身執行).
 
 ## 已知缺口
 
@@ -55,5 +56,5 @@
 
 ## 最近一次驗證/發布
 
-- 發布:本輪無(`package.json` 版本 1.1.81,不改 version;本輪之變更列於 README「Later than 1.1.81」).
-- 驗證(2026-12-31,js1982,wsemi 1.9.132):`npm test` 573 passing、0 failing;eslint 0 error;readme-lint、private-guard、eol-check 通過;新舊對拍 360 個固定種子情境 0 處不同(限不受上限影響之排程;持續更新逾 1 秒者作正例,驗得出不同).
+- 發布:本輪無(`package.json` 版本 1.1.82,不改 version;本輪之變更列於 README「Later than 1.1.82」).
+- 驗證(2027-01-01,pm2096,wsemi 1.9.136):伺服端相關之 8 個測試檔(`unit-serverCwd`、`unit-serverOpt`、`unit-serverFile`、`unit-serverTags`、`unit-WSyncWebdataServer`、`unit-diag`、`unit-emitter`、`syncdata`)逐案執行 411 案全過(未經 mocha);eslint 0 error.`npm test` 全套(2027-01-02,wsemi 1.9.137):591 passing、0 failing;改動行之機械變異 28 項殺 27,餘 1 項等價(傳入值即函數參數之預設值).

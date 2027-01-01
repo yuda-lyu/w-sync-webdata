@@ -13,7 +13,7 @@
   1. 伺服端 `opt.fpTableTags` 為寫入目標(K3 例外):`undefined`、`null` 取預設 `./tableTags.json`,**其他無效值(空字串、全空白、非字串、含 NUL)於建構時同步拋 `invalid opt.fpTableTags: …`**,不靜默改寫預設檔;訊息不含傳入之值.讀取經 R14 之 `rd.strictPath`.
   2. 伺服端 `initTableTags` 之 `mode` 非四值之一時拋固定訊息 `invalid mode: must be one of 'useInputFirst', 'useStorageFirst', 'useInputOnly', 'useStorageOnly'`(不回顯傳入之值);檢查次序為是否為物件、`mode`、傳入者之內容,故無效 `mode` 恆拋錯;四種模式皆**不改寫傳入之物件**(R17).
 - 站點(盤點:`git grep -n --untracked "strictPath\|invalid mode\|merge(" -- src`):`strictPath` 1 處(`WSyncWebdataServer.mjs` 之 fpTableTags,已套)、`invalid mode` 2 處(`initTableTags` 之 JSDoc 與拋錯)、`merge(` 應為 0 處(合併見 R17).
-- 測試:`test/unit-serverOpt.test.mjs` P5(15 列無效值之固定訊息、檢查順序、預設路徑、有效字串原樣、getter 只讀一次)、P6(不改寫傳入物件、凍結輸入、四模式之檔案文字、無效 mode 之固定訊息且不寫檔);`test/unit-WSyncWebdataServer.test.mjs` S8(改為釘固定訊息);`test/unit-serverTags.test.mjs` G1c(檢查次序).
+- 測試:`test/unit-serverOpt.test.mjs` P5(15 列無效值之固定訊息、檢查順序、預設路徑、有效字串所指之位置不變〔絕對路徑原樣,相對路徑轉為絕對,R22〕、getter 只讀一次)、P6(不改寫傳入物件、凍結輸入、四模式之檔案文字、無效 mode 之固定訊息且不寫檔);`test/unit-WSyncWebdataServer.test.mjs` S8(改為釘固定訊息);`test/unit-serverTags.test.mjs` G1c(檢查次序).
 
 ### R8 伺服端落檔
 
@@ -119,3 +119,35 @@
 - 刻意不套:讀檔所得(已由 JSON 而來);前端(時間戳由後端經 JSON 送達,且不寫檔).
 - 判定於存入前;`toJSON` 於其後之寫檔時才拋錯者,仍由 R8 規則 1、R13 處理(測試以 `test/tools/tagKit.mjs` 之 `mkFlakyTag` 造出).
 - 測試:`test/unit-serverTags.test.mjs` J1(可者 21 種 × 三個入口)、J2、J3(不可者 34 種 × 各入口)、J2b、J2c、J3b、J4;`test/unit-diag.test.mjs` 站點 S8.
+
+### R22 時間戳檔之路徑於建構當下定案(2027-01-01,pm2096)
+
+- 規則:
+  1. `opt.fpTableTags`(含未給時之預設 `./tableTags.json`)經 `rd.strictPath` 檢測後,隨即以 wsemi `fsGetAbsPath` 轉為絕對路徑;其後各方法、合併窗口之計時器與 `clearSync` 只用轉換後者.呼叫端於建構之後切換工作目錄者,不讀、不寫、不覆寫他處之同名檔.
+  2. 先檢測再轉:無效值於建構時拋錯之條件、次序與訊息不變(R6);不以轉換取代檢測.
+  3. 字面不是檔案路徑者(最末段為 `.` 或 `..`、Windows 之 `C:` 與 `\\a` 等)依**原字串**判定:轉換後字面已改變,寫檔函數之字面檢查看不到原字串,不可寫入者會變成可寫入(`tags.json/.` 成為 `tags.json`,`\\a` 成為磁碟根之檔案).於建構時以 wsemi `fsChkFileTarget(…, { atomic: true, returnDetail: true })` 判定(與 `fsWriteTextAtomic` 為同一實作,不建立不修改任何項目),只記下其說明字串 `msgFp`,寫檔時以該字串失敗.不於建構時拋錯:此類原即於寫檔時才以 error 事件回報.
+  4. 只記「字面不合」(`code` 為 `null`);上層資料夾不存在、目標為資料夾等屬當時之狀態,仍於寫檔時判定.
+  5. 事件、`err.message`、`err.code` 與檔案格式不變.非 Windows 平台之 `err.cause`(原生錯誤)之訊息所含路徑由相對變為絕對,只在 `err.cause` 與細節出口可見.
+  6. `..` 之寫法:Windows 由 `path.resolve` 依字面消去;其他平台只接於工作目錄之後而不消去,由系統依連結所指之實際位置往上.兩者皆與系統於建構當時解析原字串之結果相同.
+- 站點全集(收路徑之對外入口與其使用處):
+
+| 站點 | 判準 |
+|---|---|
+| 伺服端 `opt.fpTableTags`(建構子,唯一收路徑之入口) | 已套 |
+| `readFile` 之 `existsSync`、`readFileSync` | 已套(用轉換後之路徑) |
+| `writeTableTagsCore` 之 `fsWriteTextAtomic` | 已套(同上;字面不合者以 `msgFp` 失敗) |
+| 伺服端各方法、前端建構子與各方法、`genEmit` | 不適用:不收路徑,前端與 `genEmit` 不碰檔案系統 |
+| 子行程、命令列工具、設定檔 | 不適用:本套件沒有 |
+| `toolg/` 之建置腳本 | 刻意不套:開發時於套件根執行,不對外 |
+
+- 盤點(於 repo 根執行):
+
+```bash
+git grep -n --untracked -e "strictPath(" -e "fsGetAbsPath(" -- src   # 2 列:檢測與轉換各 1,相鄰
+git grep -nw --untracked -e "fpGiven" -- src                         # 4 列,皆在建構處(檢測、轉換、比對、字面判定),方法內應為 0
+git grep -nE --untracked -e "\bfs\." -e "child_process" -- src       # 1 列(readFile),其引數皆為 fpTableTags
+git grep -n --untracked -e "fsWriteTextAtomic(" -- src               # 1 列,第一引數為 fpTableTags
+```
+
+  新增收路徑之選項或方法、或新增碰檔案系統之處,皆須列入上表.
+- 測試:`test/unit-serverCwd.test.mjs`(另起子行程,於甲處建立後切換至放有同名檔之乙處,工具 `test/tools/cwdProbe.mjs`)H1(各入口 9 案)、H2(路徑寫法 5 案)、H3(建構當時上層資料夾不存在)、H4(建構當時該處為資料夾)、H5(字面不是檔案路徑)、H6(建構當時不可寫而其後可寫者照常寫入,規則 4;於測試行程內執行);`test/unit-serverOpt.test.mjs` P5(預設與有效字串所指之位置).

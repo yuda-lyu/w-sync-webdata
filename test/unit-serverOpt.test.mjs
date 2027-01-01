@@ -1,5 +1,6 @@
 import assert from 'assert'
 import fs from 'fs'
+import path from 'path'
 import w from 'wsemi'
 import WSyncWebdataServer from '../src/WSyncWebdataServer.mjs'
 import { fence, baselineTimers, settleTimers } from './tools/syncKit.mjs'
@@ -125,15 +126,25 @@ describe('WSyncWebdataServer 設定讀取與initTableTags', function() {
     })
 
     //P5 未給與有效: 實際使用之路徑
+    //chkAbs, 實際使用者須為絕對路徑(R22: 建構當下即定案), 且所指之位置與相對路徑p於目前工作目錄所指者相同; 非Windows者保留'.'之段, 故兩者皆經path.resolve後比對
+    let chkAbs = (paths, p) => {
+        assert.strict.equal(paths.length, 1)
+        assert.ok(path.isAbsolute(paths[0]), paths[0])
+        assert.strict.equal(path.resolve(paths[0]), path.resolve(p))
+    }
+
     it('P5 fpTableTags未給(opt未給、null、{}、鍵為undefined或null)時用預設路徑./tableTags.json', function() {
         for (let opt of [undefined, null, {}, { fpTableTags: undefined }, { fpTableTags: null }, { genTag: () => 'x' }]) {
-            assert.strict.deepEqual(effectivePath(opt), ['./tableTags.json'])
+            chkAbs(effectivePath(opt), './tableTags.json')
         }
     })
 
-    it('P5 fpTableTags為有效字串時原樣使用(不trim、不改寫; 含冒號、尾端空白、相對路徑)', function() {
+    it('P5 fpTableTags為有效字串時所指之位置不變(不trim、不改寫名稱; 含冒號、尾端空白、相對路徑), 絕對路徑者原樣使用', function() {
         for (let p of [`${fdTmp}/a.json`, `${fdTmp}/a:b.json`, `${fdTmp}/a.json `, 'relative-name.json', `${fdTmp}/${'x'.repeat(100)}.json`]) {
-            assert.strict.deepEqual(effectivePath({ fpTableTags: p }), [p])
+            chkAbs(effectivePath({ fpTableTags: p }), p)
+        }
+        for (let p of [path.resolve(fdTmp, 'a.json'), path.resolve(fdTmp, 'a.json').replaceAll('\\', '/'), `${path.resolve(fdTmp)}/../a.json`]) {
+            assert.strict.deepEqual(effectivePath({ fpTableTags: p }), [p]) //R22: 絕對路徑不改寫(分隔字元、..皆保留)
         }
     })
 

@@ -77,7 +77,7 @@ function traceRec(opt = {}) {
  * 啟用假時鐘(Node內建node:test之mock.timers, 取代setTimeout、setInterval與Date), 時間只由advance推進
  *  advance逐1ms推進, 每1ms之後以真實setImmediate讓出一次, 使該ms內各回呼所產生之microtask於下一ms前執行; 同一ms內之多個回呼之間不讓出(與真實不同), 故規格涉及「同一ms內各回呼之間microtask先執行」者不可用假時鐘
  *  啟用後以setTimeout為基礎之sleep不會自行結束, 測試內一律改用advance; 須於finally呼叫restore
- *  performance.now、setImmediate、process.nextTick不受影響; 以performance.now計時之被測函數不適用
+ *  performance.now隨假時鐘前進(wsemi之debounce等以單調時鐘計時, 而mock.timers不取代它), setImmediate、process.nextTick不受影響
  *  視窗內之clearTimeout/clearInterval: node:test之mock.timers只認假計時器, 對視窗前建立之真實計時器為空操作, 該真實計時器即漏清(例: 前一案以真實時鐘排入wsemi debounce, 其偵測計時器見佇列已空時之clearInterval落入下一案之假時鐘視窗, 計時器每10ms永久偵測而行程不退出); 故本函數以登記表區分假、真實計時器, 真實者轉交原生clear
  *
  * @param {Number} [now=0] 輸入起始時間毫秒數
@@ -86,6 +86,7 @@ function traceRec(opt = {}) {
 function useFakeClock(now = 0) {
     let si = setImmediate
     mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now })
+    Object.defineProperty(performance, 'now', { value: () => Date.now(), configurable: true, writable: true })
     //fakes: 視窗內建立之假計時器; clear時在fakes內者交mock.timers, 其餘(視窗前建立之真實計時器)交原生; restore(mock.timers.reset)會一併還原全域函數
     let fakes = new WeakSet()
     let mockSet = { setTimeout: globalThis.setTimeout, setInterval: globalThis.setInterval }
@@ -110,6 +111,7 @@ function useFakeClock(now = 0) {
         }
     }
     let restore = () => {
+        delete performance.now //還原為原型上之原函數
         mock.timers.reset()
     }
     return { advance, restore }

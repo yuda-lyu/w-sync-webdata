@@ -16,7 +16,7 @@
 |---|---|---|
 | `rulebook.md`(本檔) | 總說明、軸、已知限制、可見行為變更紀錄 | §0 軸、§2 已知限制、§3 可見行為變更紀錄 |
 | `rulebook_client.md` | 前端:批次不 reject、帶 `pm` 事件必終結、計時器內派發、自發之 error、同表提交、釋放(`clearSync`)、輪詢、`refreshTimeout`、`setTableTags` 之重設、時間戳以值比較 | R1～R5、R7、R9、R10、R15、R20 |
-| `rulebook_input.md` | 公開寫入入口檢核輸入、伺服端落檔、選項讀取、事件物件之判定、內部狀態與外部物件不共用、時間戳物件之走訪與 JSON 表示、合併推播之上限 | R6、R8、R14、R16～R19、R21 |
+| `rulebook_input.md` | 公開寫入入口檢核輸入、伺服端落檔、選項讀取、事件物件之判定、內部狀態與外部物件不共用、時間戳物件之走訪與 JSON 表示、合併推播之上限、時間戳檔之路徑於建構當下定案 | R6、R8、R14、R16～R19、R21、R22 |
 | `rulebook_diag.md` | 診斷輸出經 wsemi 之 `getDiag`、固定詞彙之失敗訊息與 `cause` | R12、R13 |
 | `rulebook_test.md` | 計時器相關之測試以事件同步(規格 R-TRACE-01 之本套件摘要)、測試與驗收對應(各輪新增之測試檔) | R11、§4 測試與驗收對應 |
 
@@ -35,6 +35,7 @@
 | 公開寫入入口 | 前端 setTableTags、updateTableTags、pollingTableTags;伺服端 initTableTags、setTableTags、updateTableTag、writeTableTags | `git grep -n --untracked "instWConver\(Client\|Server\)\.[a-zA-Z]* = " -- src` |
 | 生命週期 | 釋放前、釋放後、釋放時有待寫、已排程之派發、等待中、延遲中、先建新後停舊 | — |
 | 環境 | Node、瀏覽器 | — |
+| 工作目錄(伺服端) | 建構後不變、建構後切換至放有同名檔之處;路徑之寫法:未給、純檔名、子資料夾、含 `..`、絕對路徑、字面不是檔案路徑者 | R22 |
 
 ## 1. 規則
 
@@ -112,3 +113,9 @@
 - 變更(對外可見,已寫 README〈Breaking changes〉):①伺服端持續更新者自第一筆尚未推播之更新起滿 1 秒即寫檔並推播(R21);②`toJSON` 之結果為 `null` 者照收(R19);③索引以外另有鍵之陣列、有可列舉 Symbol 鍵之物件發 error 且不作用(R19);④未讀檔之實體其序列化失敗者,`clearSync` 於檔案未被改寫時亦重試(R8);⑤前端於 `onTrace` 之 `timeout` 回調內重設者,該次 `refreshTable` 之逾時不再發 error(R15).
 - 不變:單次更新,以及間隔逾合併窗口之更新,其觀察事件、推播、寫檔之內容與時刻(以固定種子之隨機排程新舊對拍 0 處不同).
 - 測試連動:`test/unit-serverTags.test.mjs` 之可者與不可者清單增列;既有斷言未改寫.
+
+### 2027-01-01(時間戳檔之路徑於建構當下定案,pm2096;晚於 1.1.82 之版本起生效)
+
+- 變更(對外可見,已寫 README〈Breaking changes〉):伺服端 `opt.fpTableTags` 為相對路徑(含預設)者,於建構當下依當時之工作目錄定案(R22).修前於每次讀寫時才解析:建構後切換工作目錄者,讀寫並覆寫新工作目錄內之同名檔;`clearSync` 因所比對者為他處之檔而不落檔,待寫之時間戳遺失且無 error.
+- 不變:絕對路徑、建構後不切換工作目錄者之讀寫位置、事件、訊息與檔案內容(以 67 種路徑寫法新舊對拍 0 處不同).
+- 測試連動:`test/unit-serverOpt.test.mjs` P5 兩案(原釘住檔案函數收到原字串,改為絕對路徑且所指之位置相同).

@@ -82,3 +82,19 @@
 
 - 發布:本輪無(`package.json` 版本 1.1.80,不改 version;本輪之變更列於 README「Later than 1.1.80」).
 - 驗證(2026-12-30,sw1874):`npm test` 524 passing、0 failing;eslint 0 error;jsdoc 可產出(輸出至暫存夾,未動 `docs`);readme-lint、private-guard、eol-check 通過;新舊對拍 450 個固定種子情境 0 處不同(不含刻意改變之情境;先植入 12 種差異皆驗得出來);直接依賴者 w-serv-webdata 之 28 個單元測試檔接現行 `src` 為 959 passing、0 failing,無只在改前通過之案.
+
+## 2027-01-01(pm2096)自 state.md 搬出:js1982 輪
+
+更新日期:2026-12-31(js1982:合併推播之上限、JSON 會丟棄之鍵、序列化失敗後之重試、逾時與重設修正輪結束時).歷輪結論與其驗證紀錄(2026-12-30 以前)已逐字搬至 `sgud/state/state_rounds_20261222.md`.
+
+## 本輪(js1982,2026-12-31,外審發現之修正)結論
+
+- 兩件外審與排程一項(合併推播之上限)共六條:修五條,一條只改帳本敘述(事件物件之函數為同步 generator 者照收,R16).改前皆已重現.
+- 對外變更見 README〈Breaking changes〉「Later than 1.1.81」與規則帳本 §3 之 2026-12-31 條.
+- 鑑別力:現行測試指向修前之 `src`,三個受影響之測試檔 33 紅/186 過(紅者皆為本輪新增之案;其後另加對照案 S29j);7 項逐項改回皆有案轉紅.
+- 變異驗證(對修前 `src` 之改動行產生 139 項,未抽樣):殺 137,存活 2 項皆等價(`hasLostKey` 到不了之末行、`copyJsonValue` 之多餘條件,後者已簡化並另驗 11 項皆殺);`waiting` 之四處清除與絕對值判斷以人工逐一拿掉,皆有案轉紅.
+
+## 最近一次驗證/發布
+
+- 發布:本輪無(`package.json` 版本 1.1.81,不改 version;本輪之變更列於 README「Later than 1.1.81」).
+- 驗證(2026-12-31,js1982,wsemi 1.9.132):`npm test` 573 passing、0 failing;eslint 0 error;readme-lint、private-guard、eol-check 通過;新舊對拍 360 個固定種子情境 0 處不同(限不受上限影響之排程;持續更新逾 1 秒者作正例,驗得出不同).

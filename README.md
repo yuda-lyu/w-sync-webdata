@@ -318,7 +318,12 @@ test()
 
 伺服端 `updateTableTag` 會合併連續之更新:最後一次更新後約 200 毫秒,寫入時間戳檔一次並發出一次 `changeTableTags`。更新間隔持續小於 200 毫秒時,自第一筆尚未推播之更新起滿 1 秒,即於該次更新當下寫檔並推播,其後重新起算。每次推播之內容皆為當下之全部時間戳。
 
+`opt.fpTableTags` 為相對路徑者(含預設之 `./tableTags.json`),於建立伺服端同步器當下即依當時之工作目錄定案;其後以 `process.chdir` 切換工作目錄,不影響所讀寫之檔。
+
 ## Breaking changes
+
+### Later than 1.1.82: a relative timestamp file path is fixed when the server is created
+* **Server `opt.fpTableTags`**: a relative path, including the default `./tableTags.json`, is resolved against the working directory once, when `WSyncWebdataServer` is called. Before, it was resolved at every read and write, so after `process.chdir` the server read and overwrote a file with the same name in the new working directory, and `clearSync` could drop a pending timestamp without an `error` event. Absolute paths, the file format, the events and the error messages are unchanged. What to do: nothing, unless you relied on the file following a later `process.chdir`; in that case change the directory before creating the server, or pass an absolute path.
 
 ### Later than 1.1.81: a limit on merging updates, timestamps JSON would change, retry after a failed serialization, timeouts at a reset (run js1982)
 * **Server `updateTableTag` writes and pushes at least about once per second while updates keep coming.** Updates are still merged, and the file is written and `changeTableTags` emitted about 200 ms after the last one. Before, with updates less than 200 ms apart, both waited until the updates stopped. Now, when 1 second has passed since the first update not yet pushed, the current update writes the file and emits `changeTableTags` at once (with all current timestamps), and the count starts again. The `flush` event of `opt.onTrace` is sent in both cases, with `dropped` as before. A single update, and updates more than 210 ms apart, behave as before. What to do: nothing, unless you relied on receiving one push only after a long run of updates.
